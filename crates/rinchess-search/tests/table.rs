@@ -13,6 +13,10 @@ use rinchess_search::{ClassicalEvaluator, SearchEngine, SearchLimits};
 
 const BASELINE: &str = "alpha-beta-ordering principal_variation_search=true";
 
+/// Appended to all configurations. Quiescence search consults the history
+/// beyond the horizon, so both cases need testing.
+const LEAVES: [&str; 2] = ["quiescence=false", "quiescence=true"];
+
 /// Small enough that entries are replaced, large enough to be useful.
 const TABLES: [&str; 3] = [
     "alpha-beta-ordering-tt hash_mib=1",
@@ -40,10 +44,10 @@ const STARTS: &[&str] = &[
 
 /// Compares every table configuration, cold and then warm, on one game. Returns
 /// how many of the searches were completed and compared, and how many were not.
-fn assert_table_is_transparent(game: &Game, nodes: u64) -> (u32, u32) {
+fn assert_table_is_transparent(game: &Game, nodes: u64, leaves: &str) -> (u32, u32) {
     let evaluator = ClassicalEvaluator::default();
     // The deepest search the baseline completes within the budget.
-    let probe = config(&format!("{BASELINE} iterative_deepening=true"));
+    let probe = config(&format!("{BASELINE} iterative_deepening=true {leaves}"));
     let mut baseline = SearchEngine::new(evaluator.clone(), probe).unwrap();
     let mut limits = SearchLimits::nodes(nodes);
     limits.depth = Some(14);
@@ -51,7 +55,8 @@ fn assert_table_is_transparent(game: &Game, nodes: u64) -> (u32, u32) {
     let depth = expected.completed_depth;
     let (mut compared, mut skipped) = (0, 0);
     for text in TABLES {
-        let mut engine = SearchEngine::new(evaluator.clone(), config(text)).unwrap();
+        let text = format!("{text} {leaves}");
+        let mut engine = SearchEngine::new(evaluator.clone(), config(&text)).unwrap();
         for target in [depth, depth.saturating_sub(1).max(1), depth] {
             // Without iterative deepening, a few searches would take forever.
             let mut limits = SearchLimits::depth(target);
@@ -61,7 +66,7 @@ fn assert_table_is_transparent(game: &Game, nodes: u64) -> (u32, u32) {
                 skipped += 1;
                 continue;
             }
-            check_result(game, &result, &evaluator);
+            check_result(game, &result, &engine);
             if target == depth {
                 compared += 1;
                 assert_eq!(
@@ -85,9 +90,11 @@ fn check(starts: &[&str], clocks: &[u32], games: usize, nodes: u64, seed: u64) {
                 let plies = rng.below(12);
                 let game = random_game(&format!("{start} {clock} 80"), plies, &mut rng);
                 if game.termination().is_none() {
-                    let counts = assert_table_is_transparent(&game, nodes);
-                    compared += counts.0;
-                    skipped += counts.1;
+                    for leaves in LEAVES {
+                        let counts = assert_table_is_transparent(&game, nodes, leaves);
+                        compared += counts.0;
+                        skipped += counts.1;
+                    }
                 }
             }
         }

@@ -1,7 +1,7 @@
 //! The transposition table.
 
 use crate::{Score, ScoreReuse};
-use rinchess_core::Move;
+use rinchess_core::{Move, MoveKind, Square};
 use std::fmt;
 
 /// How a stored score relates to the exact value.
@@ -23,10 +23,14 @@ struct Entry {
     key: u64,
     /// The history the score depends on; see `PathHistory::context`.
     context: u64,
-    best_move: Option<Move>,
+    /// `NO_MOVE` if there is none, which is half the size of an `Option`.
+    best_move: Move,
     /// Relative to the node; see `Score::to_table`.
     score: i16,
     depth: u8,
+    /// How far ahead the search asked for the history; see
+    /// `PathHistory::context`.
+    reach: u8,
     /// The generation in the upper six bits and the bound in the lower two. A
     /// zero bound marks an unused entry.
     tag: u8,
@@ -34,13 +38,17 @@ struct Entry {
 
 const _: () = assert!(size_of::<Entry>() == 24);
 
+/// Not a possible move.
+const NO_MOVE: Move = Move::new(Square::A1, Square::A1, MoveKind::Quiet);
+
 impl Entry {
     const EMPTY: Self = Self {
         key: 0,
         context: 0,
-        best_move: None,
+        best_move: NO_MOVE,
         score: 0,
         depth: 0,
+        reach: 0,
         tag: 0,
     };
 
@@ -52,6 +60,11 @@ impl Entry {
             2 => Some(Bound::Lower),
             _ => Some(Bound::Upper),
         }
+    }
+
+    #[inline]
+    fn best_move(&self) -> Option<Move> {
+        (self.best_move != NO_MOVE).then_some(self.best_move)
     }
 
     #[inline]
@@ -88,16 +101,24 @@ pub(crate) struct Hit {
     pub(crate) best_move: Option<Move>,
     /// The score and its bound, if it may be used for the node.
     pub(crate) score: Option<(Score, Bound)>,
+    /// How far ahead the score depends on the history.
+    pub(crate) reach: u32,
 }
 
 /// What a search learned about a node.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Record {
     pub(crate) depth: u32,
+    /// At most `MAX_REACH`.
+    pub(crate) reach: u32,
     pub(crate) score: Score,
     pub(crate) bound: Bound,
     pub(crate) best_move: Option<Move>,
 }
+
+/// The largest reach that can be stored. Larger ones may be replaced by it: the
+/// history always matters at this distance, so contexts no longer depend on it.
+pub(crate) const MAX_REACH: u32 = u8::MAX as u32;
 
 /// A fixed-size hash table of search results.
 ///
@@ -189,7 +210,7 @@ impl TranspositionTable {
     /// Looks up the position with hash `key` at a node `ply` plies from the
     /// root that needs a search to `depth`.
     ///
-    /// `context` returns the node's history context for a given depth.
+    /// `context` returns the node's history context for a given reach.
     #[inline]
     pub(crate) fn probe(
         &mut self,
@@ -212,17 +233,19 @@ impl TranspositionTable {
             ScoreReuse::ExactDepth => stored_depth == depth,
             ScoreReuse::AtLeastDepth => stored_depth >= depth,
         };
-        // The stored value belongs to a search to `stored_depth`. It holds here
-        // if this node's history has the same influence on such a search.
-        let score = if depth_suffices && context(stored_depth) == entry.context {
+        // The stored search asked for the history up to `reach` plies ahead. Its
+        // result holds here if this node's history gives the same answers.
+        let reach = u32::from(entry.reach);
+        let score = if depth_suffices && context(reach) == entry.context {
             Score::from_table(entry.score, ply).zip(entry.bound())
         } else {
             None
         };
         self.stats.usable_hits += u64::from(score.is_some());
         Some(Hit {
-            best_move: entry.best_move,
+            best_move: entry.best_move(),
             score,
+            reach,
         })
     }
 
@@ -255,14 +278,15 @@ impl TranspositionTable {
         } else if slot.key != key {
             self.stats.replacements += 1;
         } else {
-            best_move = best_move.or(slot.best_move);
+            best_move = best_move.or(slot.best_move());
         }
         *slot = Entry {
             key,
             context,
-            best_move,
+            best_move: best_move.unwrap_or(NO_MOVE),
             score: record.score.to_table(ply),
             depth: record.depth as u8,
+            reach: record.reach as u8,
             tag: generation << 2 | record.bound as u8,
         };
     }
@@ -280,13 +304,13 @@ impl fmt::Debug for TranspositionTable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rinchess_core::{MoveKind, Square};
 
     const MOVE: Move = Move::new(Square::E2, Square::E4, MoveKind::DoublePawnPush);
 
     fn record(depth: u32, score: Score, bound: Bound) -> Record {
         Record {
             depth,
+            reach: depth,
             score,
             bound,
             best_move: Some(MOVE),

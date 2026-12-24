@@ -21,20 +21,22 @@
 //! 3. The maximum of `-V(g + m, d - 1)` over all legal moves `m`, and of 0 if a
 //!    draw can be claimed, either now or together with any intended move.
 //!
-//! `L` is the static evaluation or, if enabled, the quiescence value `Q(p)` of
-//! the position `p`, which is the first of these that applies:
+//! `L` is the static evaluation or, if enabled, the quiescence value `Q(g, 0)`.
+//! At `n` plies from the horizon, `Q(g, n)` is the first of these that applies:
 //!
-//! 1. Checkmate, stalemate, and dead positions have their usual value.
-//! 2. In check: the maximum of `-Q` over all legal moves.
-//! 3. Otherwise: the maximum of the static evaluation and, less than
-//!    `quiescence` plies from the horizon, of `-Q` over all captures and
-//!    promotions.
+//! 1. If `g` is over: `-mate` for checkmate, 0 for every draw.
+//! 2. In check: the maximum of `-Q(g + m, n + 1)` over all legal moves `m`, and
+//!    of 0 if a draw can be claimed, either now or together with any intended
+//!    move.
+//! 3. Otherwise: the maximum of the static evaluation, of 0 if a draw can be
+//!    claimed as in 2, and, if `n` is less than `quiescence`, of
+//!    `-Q(g + m, n + 1)` over all captures and promotions `m`.
 //!
-//! `Q` depends on the position alone. Repetition and the move counters play no
-//! role in it.
+//! The right to claim a draw does not depend on which moves are searched. In
+//! case 3 it therefore includes claims with quiet moves.
 
 use crate::{Evaluator, MAX_PLY, Score};
-use rinchess_core::{DrawClaim, Game, Move, Position, Termination};
+use rinchess_core::{DrawClaim, Game, Move, Termination};
 
 /// The result of a reference search.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,34 +98,21 @@ struct Reference<'a, E> {
 
 impl<E: Evaluator> Reference<'_, E> {
     fn negamax(&mut self, depth: u32, ply: usize) -> Score {
-        if depth > 0 || self.quiescence.is_none() {
-            self.nodes += 1;
-        } else if self.game.termination().is_some() {
-            // Otherwise `resolve` counts the leaf.
-            self.quiescence_nodes += 1;
+        if depth == 0
+            && let Some(limit) = self.quiescence
+        {
+            return self.resolve(u32::from(limit), ply);
         }
-        match self.game.termination() {
-            Some(Termination::Checkmate { .. }) => return Score::mated_in(ply),
-            Some(_) => return Score::DRAW,
-            None => {}
+        self.nodes += 1;
+        if let Some(score) = self.final_score(ply) {
+            return score;
         }
-        let mut best = if CLAIMS.iter().any(|&claim| self.game.can_claim_draw(claim)) {
-            Score::DRAW
-        } else {
-            Score::NEG_INFINITY
-        };
+        let mut best = self.value_of_claiming();
         if depth == 0 {
-            let leaf = match self.quiescence {
-                None => self.evaluator.evaluate(self.game.position()),
-                Some(limit) => {
-                    let mut position = self.game.position().clone();
-                    self.resolve(&mut position, u32::from(limit), ply)
-                }
-            };
-            return best.max(leaf);
+            return best.max(self.evaluator.evaluate(self.game.position()));
         }
         for &mv in &self.game.position().legal_moves() {
-            let value = self.move_value(mv, depth, ply);
+            let value = self.move_value(mv, |search| search.negamax(depth - 1, ply + 1));
             if ply == 0 {
                 self.root_values.push((mv, value));
             }
@@ -132,56 +121,69 @@ impl<E: Evaluator> Reference<'_, E> {
         best
     }
 
-    /// Returns the better of playing `mv` and claiming a draw with it.
-    fn move_value(&mut self, mv: Move, depth: u32, ply: usize) -> Score {
-        let claimable = CLAIMS
-            .iter()
-            .any(|&claim| self.game.can_claim_draw_with(claim, mv));
-        self.game.play(mv).expect("the move is legal");
-        let score = -self.negamax(depth - 1, ply + 1);
-        self.game.undo();
+    /// Computes `Q`. `captures_left` is the distance to the capture limit.
+    fn resolve(&mut self, captures_left: u32, ply: usize) -> Score {
+        self.quiescence_nodes += 1;
+        assert!(ply < MAX_PLY, "the quiescence tree is too deep");
+        if let Some(score) = self.final_score(ply) {
+            return score;
+        }
+        let mut best = self.value_of_claiming();
+        let in_check = self.game.position().is_check();
+        if !in_check {
+            best = best.max(self.evaluator.evaluate(self.game.position()));
+        }
+        for &mv in &self.game.position().legal_moves() {
+            let is_searched =
+                in_check || (captures_left > 0 && (mv.is_capture() || mv.promotion().is_some()));
+            let value = if is_searched {
+                self.move_value(mv, |search| {
+                    search.resolve(captures_left.saturating_sub(1), ply + 1)
+                })
+            } else {
+                self.value_of_claiming_with(mv)
+            };
+            best = best.max(value);
+        }
+        best
+    }
+
+    /// Scores a game that has ended by itself.
+    fn final_score(&self, ply: usize) -> Option<Score> {
+        self.game.termination().map(|reason| match reason {
+            Termination::Checkmate { .. } => Score::mated_in(ply),
+            _ => Score::DRAW,
+        })
+    }
+
+    /// Returns 0 if a draw can be claimed now, or else the worst score.
+    fn value_of_claiming(&self) -> Score {
+        let claimable = CLAIMS.iter().any(|&claim| self.game.can_claim_draw(claim));
         if claimable {
-            score.max(Score::DRAW)
+            Score::DRAW
         } else {
-            score
+            Score::NEG_INFINITY
         }
     }
 
-    /// Computes `Q`. `captures_left` is the distance to the capture limit.
-    fn resolve(&mut self, position: &mut Position, captures_left: u32, ply: usize) -> Score {
-        self.quiescence_nodes += 1;
-        assert!(ply < MAX_PLY, "the quiescence tree is too deep");
-        let mut moves = position.legal_moves();
-        let in_check = position.is_check();
-        if moves.is_empty() {
-            return if in_check {
-                Score::mated_in(ply)
-            } else {
-                Score::DRAW
-            };
+    /// Returns 0 if a draw can be claimed with `mv`, or else the worst score.
+    fn value_of_claiming_with(&self, mv: Move) -> Score {
+        let claimable = CLAIMS
+            .iter()
+            .any(|&claim| self.game.can_claim_draw_with(claim, mv));
+        if claimable {
+            Score::DRAW
+        } else {
+            Score::NEG_INFINITY
         }
-        if position.has_dead_material() {
-            return Score::DRAW;
-        }
-        let mut best = Score::NEG_INFINITY;
-        if !in_check {
-            best = self.evaluator.evaluate(position);
-            let all = moves.clone();
-            moves.clear();
-            if captures_left > 0 {
-                for &mv in &all {
-                    if mv.is_capture() || mv.promotion().is_some() {
-                        moves.push(mv);
-                    }
-                }
-            }
-        }
-        for &mv in &moves {
-            let undo = position.make_legal_move(mv);
-            let score = -self.resolve(position, captures_left.saturating_sub(1), ply + 1);
-            position.unmake_move(mv, undo);
-            best = best.max(score);
-        }
-        best
+    }
+
+    /// Returns the better of playing `mv` and claiming a draw with it.
+    fn move_value(&mut self, mv: Move, search: impl FnOnce(&mut Self) -> Score) -> Score {
+        let claim = self.value_of_claiming_with(mv);
+        self.game.play(mv).expect("the move is legal");
+        let score = -search(self);
+        self.game.undo();
+        score.max(claim)
     }
 }

@@ -92,8 +92,8 @@ claim(g)    = 0 if the player can claim a draw now, else -∞
 claim(g, m) = 0 if the player can claim a draw by declaring m, else -∞
 ```
 
-`L` is the leaf value: the static evaluation, or the quiescence value described
-below.
+`L` is the leaf value: the static evaluation, or the quiescence value `Q(g, 0)`
+described below.
 
 The reference is implemented directly on `rinchess_core::Game`, which already
 knows every rule. It is slow and uses none of the code it checks.
@@ -198,32 +198,49 @@ integers and strictly inside the infinities.
 leaf value becomes a small search of its own, `Q`:
 
 ```text
-Q(p) = -mate or 0                    if p is checkmate, stalemate, or dead
-     = max over legal m of -Q(p + m)                    if in check
-     = max(eval(p), max over captures and promotions m of -Q(p + m))   otherwise
+Q(g, n) = -mate or 0                  if g ended by checkmate or as a draw
+        = max(claims(g), max over legal m of -Q(g + m, n + 1))        if in check
+        = max(claims(g), eval(g),
+              max over captures and promotions m of -Q(g + m, n + 1)) otherwise
+
+claims(g) = 0 if a draw can be claimed now or by declaring any legal move,
+            else -∞
 ```
 
-**Assumption.** The option `eval(p)`, *standing pat*, supposes that some quiet
+**Assumption.** The option `eval(g)`, *standing pat*, supposes that some quiet
 move is at least as good as doing nothing. Zugzwang violates this, which is
 accepted. In check it would be plainly wrong, since the side to move has no free
 choice, so all evasions are searched instead.
 
 **Termination.** Captures and promotions are finite, but consume plies. From
 `quiescence_max_ply` (default 32) plies beyond the horizon, positions that are
-not in check return their static evaluation. Beyond that only an unbroken
-sequence of checks and counterchecks can continue. If one ever reached ply 256,
-it would be scored as a draw. A small limit makes `Q` cheaper and cruder.
+not in check are no longer searched: `n` limits the last line of the definition.
+Beyond that only an unbroken sequence of checks and counterchecks can continue.
+If one ever reached ply 256, it would be scored as a draw. A small limit makes
+`Q` cheaper and cruder.
 
-**History.** `Q` depends on the position alone. Repetition and the move counters
-are ignored inside it, as they are by a static evaluation. The horizon position
-itself has been checked for both. Only a series of quiet evasions could matter
-here, and in exchange `Q` is a well-defined function that the transposition table
-can rely on.
+**Draws and history.** Every draw rule applies as in the main search, with the
+same history: positions of the game, of the main search, and of quiescence search
+itself all count. Two kinds of quiet moves matter although captures dominate:
+
+- *Evasions* are made and advance both the repetition count and the move counter.
+  They go through the same function as moves of the main search, `play`, so the
+  rules exist only once.
+- *Declared moves.* A player who is not in check may claim a draw with a quiet
+  move that quiescence search does not try. If standing pat is worth less than
+  0, `can_claim_with_quiet_move` looks for one. The moves are generated only if
+  the counter stands at 99 or if some position since the last irreversible move
+  occurred twice, since no claim is possible otherwise.
+
+A claim is a lower bound of 0 like standing pat, never a result. Captures and
+evasions that are worth more are still found.
 
 **Scope.** There is no delta pruning, no exchange evaluation, no search of
 checks, and no table lookup in quiescence.
 
 **Cost.** Usually most of the nodes. The effective branching factor is small.
+Keeping the history costs a few instructions per capture, because a capture
+leaves nothing to compare with.
 
 **Switch.** `quiescence`. It changes the problem, so compare scores only between
 configurations that agree on it.
@@ -275,7 +292,7 @@ cutoffs make most selections unnecessary.
 reused, or at least its best move tried first.
 
 **Entries** of 24 bytes hold the full 64-bit Zobrist hash, a 64-bit history
-context, the best move, score, depth, bound type, and generation. Buckets have
+context, the best move, score, depth, reach, bound type, and generation. Buckets have
 four entries, selected by the upper bits of the hash.
 
 **Probing.** A stored score may replace a search if its depth is acceptable, its
@@ -321,35 +338,71 @@ storage at the repeated node is not enough, because the draw score propagates to
 its ancestors, and because a stored history-free score is equally wrong where the
 history would allow a repetition. This is the *graph history interaction* problem.
 
-The solution here is to store with each score a **context** that identifies
-whatever part of the history could influence it, and to reuse the score only
-where the context is the same. The context of a node at depth `d` is computed in
-constant time:
+The solution here is to store with each score what it needs from the history,
+and to reuse it only where the history provides the same. This has two parts.
+
+**The reach** `r` of a search is the largest number of plies after which it asked
+whether a draw can be claimed, counting only lines of reversible moves from the
+node. Each node measures it while it is searched:
+
+```text
+reach(node) = max over searched moves m of
+                0                        if m is irreversible
+                1 + reach(node + m)      otherwise
+reach(leaf) = 0, or 1 if quiescence search looked for a declared move
+reach(node decided by a table entry) = reach of the entry
+```
+
+The reach is not the depth. Quiescence search asks beyond the horizon: usually
+one or two plies, but without a fixed limit in a series of counterchecks. With
+`at-least-depth`, a score from a deeper search brings its own reach into a node
+of smaller depth. On the other hand, captures and pawn moves cut lines short.
+
+**The context** identifies whatever part of the history can influence a search
+with reach `r`, computed in constant time:
 
 1. *Repetition* matters if a position since the last pawn move or capture has
-   already occurred twice, or if `d` is large enough for the search to repeat an
+   already occurred twice, or if `r` is large enough for the search to repeat an
    earlier position twice by itself.
-2. *The move counter* `c` matters if `c + d ≥ 100`.
+2. *The move counter* `c` matters if `c + r ≥ 100`.
 3. If neither matters, the context is zero. Otherwise it is a hash of the
    multiset of reversible predecessors, of the counter, or of both.
+
+An entry stores the reach `r` and the context for `r`. A probe computes its own
+context for the *stored* `r` and compares.
+
+*Correctness.* The searched tree is a proof of the stored bound. All its claims
+were decided within `r` reversible plies. Equal contexts for `r` mean that every
+such question has the same answer in the new history, so the same tree proves the
+same bound there. Nothing is assumed about how the tree was found.
 
 For the second half of the first rule: let a predecessor `Q` lie `s` plies back,
 having occurred once. A draw needs two more visits. The first closes a cycle of
 `s + i` plies; no player can restore a position in one move, so cycles are even
 and at least four plies long. The second visit takes at least four more. The
-earliest depth at which it can matter is thus
+earliest ply at which it can matter is thus
 
 | Reversible predecessors | 0     | 1 | 2 | 3 or more |
 |-------------------------|-------|--:|--:|----------:|
-| Earliest depth          | never | 7 | 6 | 5         |
+| Earliest ply            | never | 7 | 6 | 5         |
 
 A unit test enumerates complete move trees and confirms both that a zero context
 is always truthful and that these numbers are attained, so the rule is not more
 cautious than necessary for its form.
 
-Since all nodes within four plies of the horizon usually have context zero, most
-transpositions are still found. The price is paid at greater depths, where
-transpositions between quiet lines are not recognized.
+**Trade-offs.** Correctness costs table hits, for three reasons:
+
+- With quiescence search, reaches are larger than depths, so contexts become
+  specific one or two plies closer to the horizon, where most nodes are.
+- At greater depths, transpositions between quiet lines are not recognized unless
+  they pass through the same set of positions.
+- A context covers the whole reversible history, including positions that could
+  not actually be reached again.
+
+The effect is measured in `benchmarks/README.md`. The alternatives were to ignore
+the history, which returns wrong scores, or not to store affected scores at all,
+which loses more. Measuring the reach costs a comparison per move and no memory:
+the byte for it was gained by storing the move more compactly.
 
 For strict experiments, `tt_score_reuse=never` removes scores from the picture
 entirely.
@@ -524,26 +577,28 @@ of `ClassicalWeights`, and terms can be switched off with `set_enabled`.
 | `table.rs`         | the table changes nothing at depths beyond the reference's reach |
 | `tactics.rs`       | mates confirmed by a separate solver, and other known results |
 | `draws.rs`         | claims, repetition, and finished games                      |
+| `quiescence.rs`    | every draw rule inside quiescence search, on positions where a single line decides the score; equal positions with different histories and counters in one table |
 | `interruption.rs`  | limits at every node count of small searches                |
 | `evaluation.rs`    | symmetry, individual terms, interpolation                   |
 
 The suites were checked by injecting faults into the search, such as ignoring the
-history context, omitting the ply shift of mate scores, or standing pat in check,
-and confirming that each makes a test fail.
+history context, understating the reach, omitting the ply shift of mate scores,
+or standing pat in check, and confirming that each makes a test fail.
 
 ## Known limitations
 
 - Search is single-threaded, and there is no selective pruning, reduction, or
   extension. Playing strength is therefore limited. It has not been measured.
-- History contexts forgo transpositions far from the horizon. The cost has not
-  been measured; it should be greatest in endgames with long sequences of king
-  moves.
+- History contexts forgo transpositions, which costs most in deep endgames with
+  long sequences of quiet moves; see `benchmarks/README.md`.
 - A repetition is only recognized when it can be claimed, so avoiding or seeking
   one is seen late.
 - Evaluation is untuned and computed from scratch in every leaf.
 - Dead positions are recognized only by material, as in the core.
-- Perpetual checks and quiet threats beyond the horizon are invisible to
-  quiescence search.
+- Quiescence search does not try checks or quiet threats, so it sees a perpetual
+  check only once the draw can be claimed.
+- Without quiescence search, a leaf is worth its static evaluation or an existing
+  claim. A claim that needs a declared move is only seen one ply earlier.
 
 ## References
 

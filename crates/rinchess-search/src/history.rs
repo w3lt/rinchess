@@ -6,7 +6,7 @@ use rinchess_core::{DrawClaim, Game};
 /// Plies without a pawn move or capture that allow a fifty-move claim.
 const FIFTY_MOVE_PLIES: u32 = 100;
 
-/// `FREE_DEPTH[w]` is the largest search depth at which `w` distinct reversible
+/// `FREE_REACH[w]` is the largest reach at which `w` distinct reversible
 /// predecessors cannot influence the result through repetition. The last entry
 /// holds for all larger `w`; without predecessors there is no limit.
 ///
@@ -15,12 +15,12 @@ const FIFTY_MOVE_PLIES: u32 = 100;
 /// first visit closes a cycle of `s + i` plies, and since no side can restore a
 /// position with a single move, a cycle has an even length of at least four.
 /// The second visit takes at least four more plies. The earliest one possible
-/// is therefore at depth
+/// is therefore at ply
 ///
 /// - `s = 1`: `i = 3`, so 7;
 /// - `s = 2`: `i = 2`, so 6;
 /// - `s ≥ 3`: `i ≥ 1`, so 5.
-const FREE_DEPTH: [u32; 4] = [u32::MAX, 6, 5, 4];
+const FREE_REACH: [u32; 4] = [u32::MAX, 6, 5, 4];
 
 #[derive(Clone, Copy, Debug)]
 struct Entry {
@@ -72,9 +72,10 @@ impl PathHistory {
         (self.entries.len() - 1).saturating_sub(clock as usize)
     }
 
-    /// Appends the position after a move.
+    /// Returns how often a position will have occurred if a move leads to it
+    /// now.
     #[inline]
-    pub(crate) fn push(&mut self, hash: u64, clock: u32) {
+    fn occurrences(&self, hash: u64, clock: u32) -> u32 {
         let index = self.entries.len();
         let predecessors = index.min(clock as usize);
         // Only positions with the same side to move can be equal, and the
@@ -85,6 +86,14 @@ impl PathHistory {
             count += u32::from(self.entries[index - distance].hash == hash);
             distance += 2;
         }
+        count
+    }
+
+    /// Appends the position after a move.
+    #[inline]
+    pub(crate) fn push(&mut self, hash: u64, clock: u32) {
+        let index = self.entries.len();
+        let count = self.occurrences(hash, clock);
         let previous = self.entries.last();
         let last_repeated = if count >= 2 {
             index + 1
@@ -127,22 +136,47 @@ impl PathHistory {
         }
     }
 
-    /// Identifies everything about the history that can influence a search of
-    /// the current position to `depth`.
-    ///
-    /// Two nodes with the same position and the same context have the same
-    /// value at that depth. The context is zero if the history is provably
-    /// irrelevant. It is computed in constant time.
+    /// Returns whether a draw can be claimed by declaring some move from the
+    /// current position. False positives are possible, but no false negatives.
     #[inline]
-    pub(crate) fn context(&self, depth: u32) -> u64 {
+    pub(crate) fn may_claim_with_a_move(&self) -> bool {
+        self.entries.last().is_some_and(|current| {
+            // A third occurrence needs a position that occurred twice.
+            current.clock + 1 >= FIFTY_MOVE_PLIES
+                || current.last_repeated > self.window_start(current.clock)
+        })
+    }
+
+    /// Returns whether a draw can be claimed by declaring a move that leads to
+    /// the given position.
+    #[inline]
+    pub(crate) fn is_claimable_after(&self, hash: u64, clock: u32) -> bool {
+        clock >= FIFTY_MOVE_PLIES || self.occurrences(hash, clock) >= 3
+    }
+
+    /// Identifies everything about the history that can influence a search
+    /// from the current position with the given *reach*.
+    ///
+    /// The reach is the largest number of plies after which the search asks for
+    /// a claim or an automatic draw, counting only lines of reversible moves.
+    /// It is a property of the search, which has to measure it: quiescence
+    /// search and scores from the transposition table extend it beyond the
+    /// nominal depth.
+    ///
+    /// Two nodes with the same position and the same context for some reach
+    /// get the same answers up to that distance, and therefore any bound proved
+    /// by such a search holds for both. The context is zero if the history is
+    /// provably irrelevant. It is computed in constant time.
+    #[inline]
+    pub(crate) fn context(&self, reach: u32) -> u64 {
         let Some(current) = self.entries.last() else {
             return 0;
         };
         let start = self.window_start(current.clock);
         let predecessors = self.entries.len() - 1 - start;
         let repetition_matters = predecessors > 0
-            && (current.last_repeated > start || depth > FREE_DEPTH[predecessors.min(3)]);
-        let clock_matters = current.clock.saturating_add(depth) >= FIFTY_MOVE_PLIES;
+            && (current.last_repeated > start || reach > FREE_REACH[predecessors.min(3)]);
+        let clock_matters = current.clock.saturating_add(reach) >= FIFTY_MOVE_PLIES;
         if !repetition_matters && !clock_matters {
             return 0;
         }
@@ -236,13 +270,53 @@ mod tests {
     }
 
     #[test]
+    fn declared_moves_are_judged_like_played_ones() {
+        let position = Position::from_fen("4k3/8/8/8/8/8/7P/R3K3 w - - 0 1").unwrap();
+        let mut state = 11_u64;
+        let mut claims = 0;
+        for round in 0..400 {
+            let mut position = position.clone();
+            if round % 4 == 0 {
+                let fen = "4k3/8/8/8/8/8/7P/R3K3 w - - 92 80";
+                position = Position::from_fen(fen).unwrap();
+            }
+            let mut game = Game::from_position(position);
+            for _ in 0..16 {
+                let history = PathHistory::new(&game);
+                let moves = game.position().legal_moves();
+                let mut any = false;
+                for &mv in &moves {
+                    let mut next = game.position().clone();
+                    let _ = next.make_move(mv).unwrap();
+                    let expected = [DrawClaim::ThreefoldRepetition, DrawClaim::FiftyMoveRule]
+                        .iter()
+                        .any(|&claim| game.can_claim_draw_with(claim, mv));
+                    let actual =
+                        history.is_claimable_after(next.zobrist_hash(), next.halfmove_clock());
+                    assert_eq!(actual, expected, "{game:?} {mv}");
+                    any |= expected;
+                }
+                assert!(history.may_claim_with_a_move() || !any, "{game:?}");
+                claims += u32::from(any);
+                state = mix(state);
+                game.play(moves[(state % 2) as usize % moves.len()])
+                    .unwrap();
+                if game.termination().is_some() {
+                    break;
+                }
+            }
+        }
+        assert!(claims > 100, "{claims}");
+    }
+
+    #[test]
     fn irreversible_moves_clear_the_context() {
         let history = history(&["g1f3", "g8f6", "f3g1", "f6g8", "e2e4"]);
         assert_eq!(history.context(50), 0);
     }
 
     #[test]
-    fn context_depends_on_depth_and_distance() {
+    fn context_depends_on_reach_and_distance() {
         // One, two, and three reversible predecessors.
         for (moves, free) in [(1, 6), (2, 5), (3, 4)] {
             let history = history(&["b1c3", "b8c6", "g1f3"][..moves]);

@@ -10,17 +10,28 @@
 //! # History
 //!
 //! Draws by repetition and by the move counter are decided where a move is
-//! made, in [`Searcher::descend`]. If the position after a move could be claimed
-//! as a draw, the move is worth exactly 0 to the player making it, unless it
-//! mates: claiming the draw with it guarantees 0, and playing it instead lets the
-//! opponent claim, so it can give no more than 0. The position therefore needs
-//! no search, and no node below the root is ever claimable itself.
+//! made, in [`Searcher::play`], which the main search and quiescence search
+//! share. If the position after a move could be claimed as a draw, the move is
+//! worth exactly 0 to the player making it, unless it mates: claiming the draw
+//! with it guarantees 0, and playing it instead lets the opponent claim, so it
+//! can give no more than 0. The position therefore needs no search, and no node
+//! below the root is ever claimable itself.
+//!
+//! Quiescence search does not make every move, but a draw can be claimed with
+//! any of them. [`Searcher::can_claim_with_quiet_move`] covers the others.
+//!
+//! # Reach
+//!
+//! The transposition table may only reuse a score where the history has the
+//! same influence. For this, every node measures its *reach*: how many plies
+//! ahead, along reversible moves, its search asked for claims. An irreversible
+//! move cuts the connection, since nothing before it can matter afterwards.
 
 use crate::history::PathHistory;
 use crate::limits::Budget;
 use crate::ordering::{Candidate, Heuristics, Hints, select_first};
 use crate::pv::PvTable;
-use crate::table::{Bound, Record, TranspositionTable};
+use crate::table::{Bound, MAX_REACH, Record, TranspositionTable};
 use crate::{Evaluator, MAX_PLY, Score, ScoreReuse, SearchConfig, SearchStats, SearchTermination};
 use rinchess_core::{Bitboard, Color, DrawClaim, Game, Move, MoveList, PieceType, Position, Rank};
 
@@ -43,7 +54,8 @@ enum MoveSet {
 ///
 /// Between calls, `position`, `history`, `candidates`, and `pv_matched` belong
 /// to the current node. Every function leaves them as it found them, also when
-/// it is interrupted.
+/// it is interrupted. `reach` belongs to the current node too, but only grows
+/// while the node is searched.
 pub(crate) struct Searcher<'a, E> {
     evaluator: &'a E,
     config: &'a SearchConfig,
@@ -51,6 +63,10 @@ pub(crate) struct Searcher<'a, E> {
     budget: Budget<'a>,
     position: Position,
     history: PathHistory,
+    /// The largest ply at which the search below the current node has asked for
+    /// the history so far, connected to the node by reversible moves only. At
+    /// least the ply of the node itself.
+    reach: usize,
     heuristics: Box<Heuristics>,
     /// The candidate moves of all nodes on the current path, one after another.
     /// Its capacity covers the deepest path, so it never grows.
@@ -79,6 +95,7 @@ impl<'a, E: Evaluator> Searcher<'a, E> {
             budget,
             position: game.position().clone(),
             history: PathHistory::new(game),
+            reach: 0,
             heuristics: Box::new(Heuristics::new(config)),
             candidates: Vec::with_capacity(MAX_PLY * MoveList::CAPACITY),
             generated: MoveList::new(),
@@ -97,6 +114,7 @@ impl<'a, E: Evaluator> Searcher<'a, E> {
         debug_assert!(depth >= 1 && alpha < beta);
         let path = self.history.len();
         let hash = self.position.zobrist_hash();
+        self.reach = 0;
         let result = if self.config.alpha_beta {
             self.alpha_beta(depth, 0, alpha, beta)
         } else {
@@ -217,8 +235,8 @@ impl<'a, E: Evaluator> Searcher<'a, E> {
             } else {
                 self.config.tt_score_reuse
             };
-            let hit = table.probe(self.position.zobrist_hash(), depth, ply, reuse, |depth| {
-                history.context(depth)
+            let hit = table.probe(self.position.zobrist_hash(), depth, ply, reuse, |reach| {
+                history.context(reach)
             });
             if let Some(hit) = hit {
                 if let Some((score, bound)) = hit.score {
@@ -232,6 +250,7 @@ impl<'a, E: Evaluator> Searcher<'a, E> {
                     };
                     if decides {
                         table.stats.cutoffs += 1;
+                        self.reach = self.reach.max(ply + hit.reach as usize);
                         return Ok(score);
                     }
                 }
@@ -259,12 +278,14 @@ impl<'a, E: Evaluator> Searcher<'a, E> {
             } else {
                 Bound::Upper
             };
+            let reach = ((self.reach - ply) as u32).min(MAX_REACH);
             table.store(
                 self.position.zobrist_hash(),
-                self.history.context(depth),
+                self.history.context(reach),
                 ply,
                 Record {
                     depth,
+                    reach,
                     score,
                     bound,
                     best_move,
@@ -347,28 +368,55 @@ impl<'a, E: Evaluator> Searcher<'a, E> {
         if self.pv_move(ply) == Some(mv) {
             self.pv_matched = ply + 1;
         }
+        let result = self.play(mv, ply, false, |search| {
+            if PRUNE {
+                search.alpha_beta(depth - 1, ply + 1, -beta, -alpha)
+            } else {
+                search.full_width(depth - 1, ply + 1)
+            }
+        });
+        self.pv_matched = matched;
+        result
+    }
+
+    /// Makes a move, scores the position after it with `search` unless that is
+    /// claimable, and takes the move back. The result is from the point of view
+    /// of the player making the move.
+    #[inline]
+    fn play(
+        &mut self,
+        mv: Move,
+        ply: usize,
+        quiescence: bool,
+        search: impl FnOnce(&mut Self) -> NodeResult,
+    ) -> NodeResult {
+        let reach = self.reach;
         let undo = self.position.make_legal_move(mv);
-        self.history
-            .push(self.position.zobrist_hash(), self.position.halfmove_clock());
+        let clock = self.position.halfmove_clock();
+        self.history.push(self.position.zobrist_hash(), clock);
+        self.reach = ply + 1;
 
         let result = if let Some(claim) = self.history.claim() {
-            self.adjudicate(claim, ply + 1)
-        } else if PRUNE {
-            self.alpha_beta(depth - 1, ply + 1, -beta, -alpha)
+            self.adjudicate(claim, ply + 1, quiescence)
         } else {
-            self.full_width(depth - 1, ply + 1)
+            search(self)
         };
 
+        // After an irreversible move, nothing before it has any influence.
+        self.reach = if clock == 0 {
+            reach
+        } else {
+            reach.max(self.reach)
+        };
         self.history.pop();
         self.position.unmake_move(mv, undo);
-        self.pv_matched = matched;
         result.map(|score| -score)
     }
 
     /// Scores a claimable position for the opponent of the player who could
     /// claim it by moving there. See the module documentation.
-    fn adjudicate(&mut self, claim: DrawClaim, ply: usize) -> NodeResult {
-        self.enter(ply, false)?;
+    fn adjudicate(&mut self, claim: DrawClaim, ply: usize, quiescence: bool) -> NodeResult {
+        self.enter(ply, quiescence)?;
         // Mate takes precedence over the move counter. A repeated position
         // cannot be mate, since the game would have ended the first time.
         if claim == DrawClaim::FiftyMoveRule && !self.position.has_legal_moves() {
@@ -394,9 +442,8 @@ impl<'a, E: Evaluator> Searcher<'a, E> {
 
     /// Resolves captures, promotions, and checks before evaluating.
     ///
-    /// The value depends on the position alone: like a static evaluation, it
-    /// ignores repetition and the move counter. `distance` counts plies from the
-    /// horizon. Without `PRUNE` the complete tree is visited.
+    /// All draw rules apply as in the main search. `distance` counts plies from
+    /// the horizon. Without `PRUNE` the complete tree is visited.
     fn quiescence<const PRUNE: bool>(
         &mut self,
         distance: u32,
@@ -426,6 +473,10 @@ impl<'a, E: Evaluator> Searcher<'a, E> {
             // The side to move can usually do at least as well as the static
             // evaluation with some quiet move, so it need not capture.
             best = self.evaluate();
+            // It can also claim a draw, with moves that are not searched here.
+            if best < Score::DRAW && self.can_claim_with_quiet_move(ply) {
+                best = Score::DRAW;
+            }
             let exhausted = distance >= u32::from(self.config.quiescence_max_ply) || last_ply;
             if exhausted || (PRUNE && best >= beta) {
                 return Ok(best);
@@ -450,11 +501,11 @@ impl<'a, E: Evaluator> Searcher<'a, E> {
             } else {
                 (Score::NEG_INFINITY, Score::INFINITY)
             };
-            let undo = self.position.make_legal_move(mv);
-            let child = self.quiescence::<PRUNE>(distance + 1, ply + 1, lower, upper);
-            self.position.unmake_move(mv, undo);
+            let child = self.play(mv, ply, true, |search| {
+                search.quiescence::<PRUNE>(distance + 1, ply + 1, lower, upper)
+            });
             let score = match child {
-                Ok(score) => -score,
+                Ok(score) => score,
                 Err(interrupted) => {
                     result = Err(interrupted);
                     break;
@@ -472,6 +523,28 @@ impl<'a, E: Evaluator> Searcher<'a, E> {
         }
         self.candidates.truncate(start);
         result.map(|()| best)
+    }
+
+    /// Returns whether the side to move can claim a draw by declaring a move
+    /// that is neither a capture nor a pawn move. Others never allow a claim.
+    #[inline]
+    fn can_claim_with_quiet_move(&mut self, ply: usize) -> bool {
+        self.reach = self.reach.max(ply + 1);
+        self.history.may_claim_with_a_move() && self.find_claiming_move()
+    }
+
+    #[cold]
+    fn find_claiming_move(&mut self) -> bool {
+        self.position.legal_quiets_into(&mut self.generated);
+        for &mv in &self.generated {
+            let undo = self.position.make_legal_move(mv);
+            let (hash, clock) = (self.position.zobrist_hash(), self.position.halfmove_clock());
+            self.position.unmake_move(mv, undo);
+            if self.history.is_claimable_after(hash, clock) {
+                return true;
+            }
+        }
+        false
     }
 
     #[inline]
@@ -559,6 +632,89 @@ impl<'a, E: Evaluator> Searcher<'a, E> {
             select_first(&mut self.candidates[index..end])
         } else {
             self.candidates[index].mv
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SearchControl;
+
+    /// White is always slightly ahead, so every score of zero is a draw claim.
+    struct WhiteIsBetter;
+
+    impl Evaluator for WhiteIsBetter {
+        fn evaluate(&self, position: &Position) -> Score {
+            Score::centipawns(match position.side_to_move() {
+                Color::White => 100,
+                Color::Black => -100,
+            })
+        }
+    }
+
+    /// Searches the current position of a game as an interior node, which may
+    /// use scores from the table.
+    fn search(
+        game: &Game,
+        table: &mut TranspositionTable,
+        depth: u32,
+        alpha: Score,
+        beta: Score,
+    ) -> Score {
+        let config: SearchConfig = "full quiescence=false".parse().unwrap();
+        let control = SearchControl::new();
+        let budget = Budget::new(None, None, &control);
+        let mut searcher = Searcher::new(game, &WhiteIsBetter, &config, Some(table), budget);
+        searcher.alpha_beta(depth, 1, alpha, beta).unwrap()
+    }
+
+    /// With `at-least-depth`, a node can use the score of a deeper search and
+    /// be stored with its own smaller depth. What influenced the deeper search
+    /// must still be respected when that node is reused.
+    #[test]
+    fn deeper_scores_do_not_carry_history_along() {
+        // White can only move the king between g1 and h1.
+        let board = "k7/1p6/1P6/8/8/4p1p1/4P1P1/5BK1 w - - 0 1";
+        let mut parent = Game::from_position(Position::from_fen(board).unwrap());
+        for mv in ["g1h1", "a8b8", "h1g1", "b8c8", "g1h1"] {
+            parent.play_uci(mv).unwrap();
+        }
+        // Black can return to an earlier position with this move, and repeat it
+        // a third time within seven more plies.
+        let mut child = parent.clone();
+        child.play_uci("c8b8").unwrap();
+        // The same position as `parent`, where nothing has occurred before.
+        let fresh = Game::from_position(parent.position().clone());
+
+        let mut table = TranspositionTable::new(1).unwrap();
+        let deep = search(&child, &mut table, 7, Score::NEG_INFINITY, Score::INFINITY);
+        assert_eq!(deep, Score::DRAW);
+
+        let (alpha, beta) = (Score::centipawns(-51), Score::centipawns(-50));
+        let shallow = search(&parent, &mut table, 2, alpha, beta);
+        assert_eq!(shallow, Score::DRAW, "the deeper score is used");
+        let score = search(&fresh, &mut table, 2, alpha, beta);
+        assert_eq!(score, Score::centipawns(-100));
+    }
+
+    /// Black is in check, and blocking it with `c1g5` uncovers a mate. The other
+    /// evasions leave Black behind, so if the mate on the hundredth ply
+    /// counted as a draw, the value would be 0.
+    #[test]
+    fn an_evasion_that_mates_precedes_a_claim_in_quiescence() {
+        let config: SearchConfig = "alpha-beta quiescence=true".parse().unwrap();
+        let control = SearchControl::new();
+        for clock in [0, 98, 99] {
+            let fen = format!("8/8/8/k6R/8/8/6PP/1rb4K b - - {clock} 120");
+            let game = Game::from_position(Position::from_fen(&fen).unwrap());
+            let budget = Budget::new(None, None, &control);
+            let mut searcher = Searcher::new(&game, &WhiteIsBetter, &config, None, budget);
+            let (alpha, beta) = (Score::NEG_INFINITY, Score::INFINITY);
+            let pruned = searcher.quiescence::<true>(0, 1, alpha, beta);
+            assert_eq!(pruned, Ok(Score::mate_in(2)), "{clock}");
+            let complete = searcher.quiescence::<false>(0, 1, alpha, beta);
+            assert_eq!(complete, Ok(Score::mate_in(2)), "{clock}");
         }
     }
 }

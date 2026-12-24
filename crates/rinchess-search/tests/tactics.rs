@@ -69,7 +69,8 @@ fn assert_mate_in(fen: &str, plies: u32) {
             let undo = root.make_move(mv).unwrap();
             assert!(is_mated_within(&mut root, plies - 1), "{fen} {text} {mv}");
             root.unmake_move(mv, undo);
-            check_result(&game(fen), &result, &ClassicalEvaluator::default());
+            let engine = SearchEngine::new(ClassicalEvaluator::default(), config(text)).unwrap();
+            check_result(&game(fen), &result, &engine);
         }
     }
 }

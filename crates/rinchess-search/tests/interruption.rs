@@ -34,16 +34,15 @@ fn iterations(game: &Game, text: &str, depth: u32) -> Vec<Iteration> {
 }
 
 /// Interrupts a search after every possible number of nodes.
-fn interrupt_everywhere(fen: &str, text: &str, depth: u32) {
-    let game = game(fen);
+fn interrupt_everywhere(game: &Game, text: &str, depth: u32) {
     let before = (game.position().clone(), game.position().zobrist_hash());
-    let expected = iterations(&game, text, depth);
+    let expected = iterations(game, text, depth);
     let total = expected.last().unwrap().stats.total_nodes();
     // Every node at first, then larger strides that hit all phases.
     let mut limit = 0;
     while limit < total {
         let mut engine = engine(text);
-        let result = engine.search(&game, SearchLimits::nodes(limit)).unwrap();
+        let result = engine.search(game, SearchLimits::nodes(limit)).unwrap();
         assert_eq!(result.termination, SearchTermination::Nodes, "{limit}");
         assert_eq!(result.stats.total_nodes(), limit, "the limit is exact");
         assert!(game.position().is_legal(result.best_move.unwrap()));
@@ -65,7 +64,7 @@ fn interrupt_everywhere(fen: &str, text: &str, depth: u32) {
         }
 
         // What the interrupted search stored must be true.
-        let next = engine.search(&game, SearchLimits::depth(depth)).unwrap();
+        let next = engine.search(game, SearchLimits::depth(depth)).unwrap();
         assert_eq!(next.score, expected.last().unwrap().score, "{limit}");
         limit += 1 + limit / 60;
     }
@@ -77,12 +76,31 @@ fn interrupt_everywhere(fen: &str, text: &str, depth: u32) {
 
 #[test]
 fn interruption_in_the_main_search() {
-    interrupt_everywhere(ENDGAMES[0], &format!("{FULL} quiescence=false"), 4);
+    interrupt_everywhere(&game(ENDGAMES[0]), &format!("{FULL} quiescence=false"), 4);
 }
 
 #[test]
 fn interruption_in_quiescence() {
-    interrupt_everywhere(KIWIPETE, FULL, 2);
+    interrupt_everywhere(&game(KIWIPETE), FULL, 2);
+}
+
+/// Quiescence search moves back and forth here, with claims in reach through
+/// repetition or the move counter.
+#[test]
+fn interruption_in_quiescence_with_history() {
+    let board = "8/8/8/8/8/8/7R/2rkN2K w - -";
+    let cycle = "e1g2 d1c2 g2e1 c2d1";
+    for (clock, moves) in [
+        (0, format!("{cycle} e1g2")),
+        (0, format!("{cycle} e1g2 d1c2")),
+        (94, String::new()),
+        (90, cycle.to_owned()),
+    ] {
+        let game = game_with(&format!("{board} {clock} 120"), &moves);
+        let occurrences = game.repetition_count();
+        interrupt_everywhere(&game, FULL, 3);
+        assert_eq!(game.repetition_count(), occurrences);
+    }
 }
 
 #[test]
@@ -94,7 +112,7 @@ fn interruption_in_aspiration_researches() {
         .stats
         .aspiration_researches;
     assert!(researches > 0);
-    interrupt_everywhere(MIDDLEGAMES[4], &text, 3);
+    interrupt_everywhere(&game(MIDDLEGAMES[4]), &text, 3);
 }
 
 #[test]

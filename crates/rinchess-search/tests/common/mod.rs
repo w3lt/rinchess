@@ -2,7 +2,9 @@
 #![allow(dead_code)] // Each test binary uses a different subset.
 
 use rinchess_core::{DrawClaim, Game, Move, Outcome, Position};
-use rinchess_search::{Decision, Evaluator, PrincipalVariation, Score, SearchConfig, SearchResult};
+use rinchess_search::{
+    Decision, Evaluator, PrincipalVariation, Score, SearchConfig, SearchEngine, SearchResult,
+};
 
 pub const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 pub const KIWIPETE: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
@@ -103,6 +105,14 @@ pub fn random_game(fen: &str, plies: usize, rng: &mut Rng) -> Game {
     game
 }
 
+/// Whether the player to move can claim a draw with some intended move.
+pub fn can_claim_with_a_move(game: &Game) -> bool {
+    let moves = game.position().legal_moves();
+    CLAIMS
+        .iter()
+        .any(|&claim| moves.iter().any(|&mv| game.can_claim_draw_with(claim, mv)))
+}
+
 const CLAIMS: [DrawClaim; 2] = [DrawClaim::ThreefoldRepetition, DrawClaim::FiftyMoveRule];
 
 pub fn can_claim(game: &Game) -> bool {
@@ -110,12 +120,14 @@ pub fn can_claim(game: &Game) -> bool {
 }
 
 /// Checks that a principal variation is legal and that the position it leads
-/// to explains the score.
+/// to explains the score. With quiescence search, a leaf where the player to
+/// move is not in check is worth at least a draw that can be claimed there.
 pub fn check_line<E: Evaluator>(
     game: &Game,
     line: &PrincipalVariation,
     score: Score,
     evaluator: &E,
+    quiescence: bool,
 ) {
     let context = || format!("{} pv {line} score {score}", describe(game));
     if can_claim(game) && score == Score::DRAW {
@@ -135,15 +147,30 @@ pub fn check_line<E: Evaluator>(
         Some(Outcome::Win(_)) => Score::mated_in(line.len()),
         Some(Outcome::Draw) => Score::DRAW,
         None if can_claim(&end) => Score::DRAW,
-        None if end.position().side_to_move() == us => evaluator.evaluate(end.position()),
-        None => -evaluator.evaluate(end.position()),
+        None => {
+            let mut leaf = evaluator.evaluate(end.position());
+            if quiescence && can_claim_with_a_move(&end) {
+                leaf = leaf.max(Score::DRAW);
+            }
+            if end.position().side_to_move() == us {
+                leaf
+            } else {
+                -leaf
+            }
+        }
     };
     assert_eq!(score, expected, "{}", context());
 }
 
 /// Checks everything that must hold for every completed search.
-pub fn check_result<E: Evaluator>(game: &Game, result: &SearchResult, evaluator: &E) {
-    check_line(game, &result.principal_variation, result.score, evaluator);
+pub fn check_result<E: Evaluator>(game: &Game, result: &SearchResult, engine: &SearchEngine<E>) {
+    check_line(
+        game,
+        &result.principal_variation,
+        result.score,
+        engine.evaluator(),
+        engine.config().quiescence,
+    );
     let best_move = result.best_move.expect("the game is not over");
     assert!(game.position().is_legal(best_move));
     assert_eq!(result.principal_variation.first(), Some(&best_move));

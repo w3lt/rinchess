@@ -75,7 +75,7 @@ fn assert_equivalent<E: Evaluator + Clone>(
             if let Some(Decision::Play(mv) | Decision::ClaimDrawWith(_, mv)) = result.decision {
                 assert!(expected.best_moves.contains(&mv), "{}: {mv}", context());
             }
-            check_result(game, &result, evaluator);
+            check_result(game, &result, &engine);
         }
     }
 }
@@ -118,6 +118,18 @@ macro_rules! extended {
             #[ignore = "extended"]
             fn $name() {
                 check_random_games($starts, $games, 60, $nodes, $seed);
+            }
+        )*
+    };
+}
+
+macro_rules! extended_quiescence {
+    ($($name:ident: $clocks:expr, $seed:expr;)*) => {
+        $(
+            #[test]
+            #[ignore = "extended"]
+            fn $name() {
+                check_quiescence_history(&$clocks, 12, 6_000, $seed);
             }
         )*
     };
@@ -189,7 +201,7 @@ fn persistent_tables_match_the_reference_during_games() {
             for engine in &mut engines {
                 let result = engine.search(&game, SearchLimits::depth(depth)).unwrap();
                 assert_eq!(result.score, expected, "{} {depth}", describe(&game));
-                check_result(&game, &result, &evaluator);
+                check_result(&game, &result, engine);
             }
             game.play(mv).unwrap();
         }
@@ -222,6 +234,49 @@ fn quiescence_matches_the_reference() {
             assert_equivalent(&game(fen), &evaluator, 1, Some(limit), &configs);
         }
     }
+}
+
+/// Few pieces that give many checks, so that quiescence search consists mostly
+/// of quiet evasions, on which repetition and the clock have an effect.
+const CHECKS: &[&str] = &[
+    "8/8/8/8/8/2k5/7r/1K6 w - -",
+    "7k/5K2/8/6R1/8/8/8/8 w - -",
+    "8/8/8/8/8/8/7R/2rkN2K w - -",
+    "7Q/8/8/4Q1r1/8/8/5k1K/8 w - -",
+    "8/8/4r3/8/Q7/8/5k1K/8 w - -",
+    "6k1/6p1/8/8/8/8/1q4P1/6K1 w - -",
+    "k7/1p6/1P6/8/8/6p1/r5P1/7K w - -",
+    "8/8/8/3k4/8/3K4/3P1b2/8 b - -",
+];
+
+fn check_quiescence_history(clocks: &[u32], games: usize, nodes: u64, seed: u64) {
+    let configs = preserving_configs();
+    let evaluator = ClassicalEvaluator::default();
+    let mut rng = Rng(seed);
+    for board in CHECKS {
+        for clock in clocks {
+            for _ in 0..games {
+                let plies = rng.below(14);
+                let game = random_game(&format!("{board} {clock} 120"), plies, &mut rng);
+                if game.termination().is_none() {
+                    let depth = affordable_depth(&game, nodes);
+                    assert_equivalent(&game, &evaluator, depth, Some(4), &configs);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn quiescence_with_history_matches_the_reference() {
+    check_quiescence_history(&[0, 0, 88, 93, 97], 4, 600, 5);
+}
+
+extended_quiescence! {
+    extended_quiescence_repetitions_1: [0, 0, 0], 21;
+    extended_quiescence_repetitions_2: [0, 0, 0], 22;
+    extended_quiescence_clocks_1: [84, 88, 92], 23;
+    extended_quiescence_clocks_2: [95, 97, 146], 24;
 }
 
 /// The unoptimized preset and the reference visit the same tree unless a draw

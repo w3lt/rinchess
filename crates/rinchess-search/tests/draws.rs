@@ -19,7 +19,7 @@ const CONFIGS: [&str; 4] = [
 fn search(game: &Game, text: &str, depth: u32) -> SearchResult {
     let mut engine = SearchEngine::new(ClassicalEvaluator::default(), config(text)).unwrap();
     let result = engine.search(game, SearchLimits::depth(depth)).unwrap();
-    check_result(game, &result, engine.evaluator());
+    check_result(game, &result, &engine);
     result
 }
 
