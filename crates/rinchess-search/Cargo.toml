@@ -1,0 +1,27 @@
+[package]
+name = "rinchess-search"
+description = "Configurable classical search and evaluation for chess research."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rinchess-core = { path = "../rinchess-core" }
+
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+# Criterion provides its own harness; neither target has built-in benchmarks.
+[lib]
+bench = false
+
+[[bin]]
+name = "rinchess-bench"
+bench = false
+
+[[bench]]
+name = "search"
+harness = false

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rinchess-core"]
+members = ["crates/rinchess-core", "crates/rinchess-search"]
 
 [workspace.package]
 version = "0.1.0"

@@ -395,6 +395,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rinchess-search"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "rinchess-core",
+]
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

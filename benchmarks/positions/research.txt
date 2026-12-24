@@ -1,0 +1,52 @@
+# RinChess research positions, version 1.
+#
+# One position per line: identifier; category; FEN; provenance.
+#
+# Identifiers are permanent. A position may be added, but an existing line must
+# never be changed, or results under its identifier stop being comparable.
+#
+# Provenance is one of:
+#   moves: ...     reached from the initial position by these moves, which follow
+#                  well-known openings (a test replays them)
+#   composed: ...  arranged by hand for this project
+#   textbook type / elementary: ...
+#                  set up for this project to show a generally known kind of
+#                  endgame, not copied from a collection
+start-01;start;rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1;moves:
+start-02;start;r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3;moves: e2e4 e7e5 g1f3 b8c6
+open-01;open-middlegame;r3kb1r/p1ppqppp/b1p5/3nP3/2P5/1P6/P3QPPP/RNB1KB1R b KQkq - 0 9;moves: e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 g8f6 d4c6 b7c6 e4e5 d8e7 d1e2 f6d5 c2c4 c8a6 b2b3
+open-02;open-middlegame;r1bqk2r/ppp2ppp/2n5/3p4/2BPn3/2P2N2/P4PPP/R1BQ1RK1 w kq d6 0 10;moves: e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d4 e5d4 c3d4 c5b4 b1c3 f6e4 e1g1 b4c3 b2c3 d7d5
+open-03;open-middlegame;r1b1k2r/1pqnbppp/p2ppn2/6B1/3NPP2/2N2Q2/PPP3PP/2KR1B1R w kq - 5 10;moves: e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6 c1g5 e7e6 f2f4 f8e7 d1f3 d8c7 e1c1 b8d7
+closed-01;closed-middlegame;r3kbnr/pp1b1ppp/1q2p3/n2pP3/2pP4/P1P2N2/1P2BPPP/RNBQ1RK1 w kq - 4 9;moves: e2e4 e7e6 d2d4 d7d5 e4e5 c7c5 c2c3 b8c6 g1f3 d8b6 a2a3 c5c4 f1e2 c8d7 e1g1 c6a5
+closed-02;closed-middlegame;r1bq1rk1/pppnnpbp/3p2p1/3Pp3/2P1P3/2N5/PP2BPPP/R1BQNRK1 w - - 3 10;moves: d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8 f1e2 e7e5 e1g1 b8c6 d4d5 c6e7 f3e1 f6d7
+closed-03;closed-middlegame;r1bq1rk1/pp1nbppp/3p1n2/2pPp3/2P1P3/2NB3P/PP3PP1/R1BQK1NR w KQ - 1 8;moves: d2d4 g8f6 c2c4 c7c5 d4d5 e7e5 b1c3 d7d6 e2e4 f8e7 f1d3 e8g8 h2h3 b8d7
+quiet-01;quiet;rnbq1rk1/p1p1bpp1/1p2pn1p/3p4/2PP3B/2N1PN2/PP3PPP/R2QKB1R w KQ - 0 8;moves: d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8 g1f3 h7h6 g5h4 b7b6
+quiet-02;quiet;r1bq1rk1/pp3ppp/2nbpn2/2pp4/3P4/2P1PNB1/PP1N1PPP/R2QKB1R w KQ - 1 8;moves: d2d4 d7d5 g1f3 g8f6 c1f4 e7e6 e2e3 f8d6 f4g3 e8g8 b1d2 c7c5 c2c3 b8c6
+quiet-03;quiet;r1bq1rk1/pp2ppbp/2np1np1/2p5/2P5/2NP1NP1/PP2PPBP/R1BQ1RK1 w - - 0 8;moves: c2c4 c7c5 g1f3 g8f6 b1c3 b8c6 g2g3 g7g6 f1g2 f8g7 e1g1 e8g8 d2d3 d7d6
+tactical-01;tactical;r1bqkb1r/ppp2ppp/2n5/3np1N1/2B5/8/PPPP1PPP/RNBQK2R w KQkq - 0 6;moves: e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5 f6d5
+tactical-02;tactical;r3k2r/ppp2ppp/2n5/3N4/8/8/PPP2PPP/R3K2R w KQkq - 0 1;composed: a knight can fork king and rook
+tactical-03;tactical;2r3k1/5ppp/8/3n4/8/1B6/5PPP/3R2K1 w - - 0 1;composed: an attacked knight and two weak back ranks
+tactical-04;tactical;r2q1rk1/ppp2ppp/2n1b3/3nP3/3P4/P1NB1N2/5PPP/R1BQ1RK1 b - - 0 1;composed: many possible exchanges in the center
+attack-01;king-attack;2rq1rk1/pp1bppbp/3p1np1/4n3/3NP2P/1BN1BP2/PPPQ2P1/2KR3R b - h3 0 12;moves: e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6 c1e3 f8g7 f2f3 e8g8 d1d2 b8c6 f1c4 c8d7 e1c1 a8c8 c4b3 c6e5 h2h4
+attack-02;king-attack;rnbq1rk1/pppnbppp/4p3/3pP3/3P4/2PB1N2/PP3PPP/RNBQK2R w KQ - 0 1;composed: a bishop sacrifice on h7 is the question
+attack-03;king-attack;r4rk1/pp3p1p/2n1b1p1/3q4/3P3Q/2PB1R2/P4PPP/4R1K1 w - - 0 1;composed: heavy pieces against weakened dark squares
+promotion-01;promotion;8/P4k2/8/8/8/8/p4K2/8 w - - 0 1;composed: both sides promote at once
+promotion-02;promotion;8/5P1k/4q3/8/8/8/P7/K7 w - - 0 1;composed: a promotion with a fork
+promotion-03;promotion;1n6/P1P3k1/8/8/8/8/5pK1/4B3 w - - 0 1;composed: promotions with and without capture
+pawn-01;pawn-endgame;8/2p2k2/1p1p4/p2P4/P1P1P3/1P3K2/8/8 w - - 0 1;composed: a locked queenside with room for the kings
+pawn-02;pawn-endgame;8/5kpp/8/3K1P2/8/8/6PP/8 w - - 0 1;composed: an active king against a majority
+pawn-03;pawn-endgame;8/1p3k2/p7/P1P5/8/5K2/1P6/8 w - - 0 1;composed: a possible breakthrough on the queenside
+pawn-04;pawn-endgame;4k3/8/8/8/8/8/4P3/4K3 w - - 0 1;elementary: king and pawn against king
+rook-01;rook-endgame;3K4/3P1k2/8/8/8/8/2r5/4R3 w - - 0 1;textbook type: the pawn is one step from promotion and needs shelter from checks
+rook-02;rook-endgame;3k4/R7/8/3PK3/8/1r6/8/8 b - - 0 1;textbook type: the defender waits on the sixth rank
+rook-03;rook-endgame;8/5pk1/6p1/1r5p/1P5P/5KP1/1R3P2/8 w - - 0 1;composed: an outside passed pawn
+queen-01;queen-endgame;8/6pk/7p/8/2P5/1Q6/6PP/2q3K1 w - - 0 1;composed: a passed pawn against checks
+queen-02;queen-endgame;8/1P4k1/8/8/3q4/8/6K1/1Q6 w - - 0 1;composed: a pawn on the seventh rank with queens
+zugzwang-01;zugzwang;8/8/8/4pK2/3kP3/8/8/8 w - - 0 1;textbook type: whoever has to move loses the pawn
+zugzwang-02;zugzwang;8/8/8/8/8/p1k5/P7/1K6 b - - 0 1;composed: a pawn guarded by its king in the corner
+zugzwang-03;zugzwang;6k1/5p1p/5P1K/6P1/8/8/8/8 b - - 0 1;composed: the defender has only two king moves
+limited-01;limited-moves;k7/1p6/1P6/8/8/6p1/6P1/7K w - - 0 1;composed: two kings shut in by locked pawns
+limited-02;limited-moves;7k/5Q1p/8/8/8/8/PP6/K5r1 w - - 0 1;composed: a check that must be answered
+limited-03;limited-moves;bk6/p1p5/P1P5/8/8/5p1p/5P1P/6KB w - - 0 1;composed: shut-in kings and bishops
+branching-01;high-branching;7k/1Q4pp/4Q3/2R5/5R2/B2N4/3Q2B1/K2N4 w - - 0 1;composed: three queens on an open board
+branching-02;high-branching;r1b2rk1/1q3pp1/p2bpn1p/1p1n4/3P4/P1NBBN2/1PQ2PPP/2RR2K1 w - - 0 1;composed: developed pieces and few closed files
