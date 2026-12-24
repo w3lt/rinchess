@@ -1,0 +1,17 @@
+[package]
+name = "rinchess-uci"
+description = "UCI interface for the RinChess engine."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rinchess-core = { path = "../rinchess-core" }
+rinchess-search = { path = "../rinchess-search" }
+
+[[bin]]
+name = "rinchess"
+path = "src/main.rs"
