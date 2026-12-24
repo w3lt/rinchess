@@ -17,25 +17,76 @@ from the approach and not from the rules implementation.
 
 ## Status
 
-Phase I, the chess core, is implemented: positions, strictly legal move
-generation, make/unmake, Zobrist hashing, FEN and UCI move notation, complete
-games with draw rules, and perft. There is no evaluation, search, learning, or
-UCI protocol support yet.
+- **Phase I, the chess core**, is complete: positions, strictly legal move
+  generation, make/unmake, Zobrist hashing, FEN and UCI move notation, complete
+  games with draw rules, and perft.
+- **Phase II, classical search**, is complete: a configurable alpha-beta search,
+  handcrafted evaluation, a UCI engine that plays in ordinary chess GUIs, and
+  reproducible benchmarks.
+
+There is no learning yet, and no parallel search, opening book, or endgame
+tablebase.
 
 ## Workspace
 
 ```text
 rinchess/
-├── Cargo.toml              workspace manifest
-└── crates/
-    └── rinchess-core/      the chess environment
-        ├── ARCHITECTURE.md design and trade-offs
-        ├── src/
-        ├── tests/          rules, perft, property, and differential tests
-        └── benches/
+├── Cargo.toml                  workspace manifest
+├── crates/
+│   ├── rinchess-core/          the chess environment
+│   ├── rinchess-search/        search, evaluation, and the benchmark runner
+│   └── rinchess-uci/           the UCI executable `rinchess`
+└── benchmarks/
+    ├── README.md               method and interpretation
+    ├── positions/              versioned research positions
+    └── results/                ablation study
 ```
 
-## Usage
+`rinchess-uci` depends on `rinchess-search`, and both on `rinchess-core`. The
+design is explained in
+[crates/rinchess-core/ARCHITECTURE.md](crates/rinchess-core/ARCHITECTURE.md) and
+[crates/rinchess-search/ARCHITECTURE.md](crates/rinchess-search/ARCHITECTURE.md),
+which also covers the algorithms and their correctness.
+
+## Playing against RinChess
+
+Build the engine:
+
+```sh
+cargo build --workspace --release
+```
+
+The executable is `target/release/rinchess`. Add it to any GUI that supports UCI
+engines, for example:
+
+- **Cute Chess**: *Tools → Settings → Engines → +*, choose the executable as the
+  command and `UCI` as the protocol.
+- **En Croissant**: *Engines → Add new → Local*, and choose the executable.
+- **Arena**: *Engines → Install New Engine*, and choose the executable.
+
+No configuration is needed. It can also be used from a terminal:
+
+```text
+$ target/release/rinchess
+position startpos moves e2e4 e7e5
+go depth 5
+```
+
+| Option          | Default     | Meaning                                              |
+|-----------------|-------------|------------------------------------------------------|
+| `Hash`          | 16          | transposition table size in MiB                      |
+| `Clear Hash`    |             | forget earlier searches                              |
+| `Move Overhead` | 10          | milliseconds reserved per move for delays            |
+| `Evaluator`     | `classical` | or `material`                                        |
+| `Search Preset` | `full`      | for research: a named configuration                  |
+| `Search Config` |             | for research: settings such as `quiescence=false`    |
+
+UCI cannot express draw claims. If a draw can be claimed and nothing better is
+available, the engine says so in an `info string` and still sends a move; most
+GUIs then declare the draw by themselves. Pondering, MultiPV, `go searchmoves`,
+and `go mate` are not supported, and using them is reported.
+
+## Using the core as a library
 
 Search a tree without allocating:
 
@@ -80,9 +131,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+The search crate's API is shown in its
+[architecture document](crates/rinchess-search/ARCHITECTURE.md).
+
 ## Build and test
 
-Stable Rust with edition 2024 is required. The core has no runtime
+Stable Rust with edition 2024 is required. No crate has external runtime
 dependencies.
 
 ```sh
@@ -94,7 +148,8 @@ cargo test --workspace --release
 The default suite takes seconds. It includes perft up to 20 million nodes per
 count, property-based tests, and a differential comparison of more than 80,000
 positions with the independent [`shakmaty`](https://crates.io/crates/shakmaty)
-library. All random tests use fixed seeds.
+library. The search is compared with an independent reference implementation, and
+the UCI executable is tested as a subprocess. All random tests use fixed seeds.
 
 The extended tests need release mode and take well under a minute on a recent
 four-core machine:
@@ -105,6 +160,9 @@ cargo test --workspace --release -- --ignored
 
 # Perft against the Chess Programming Wiki, up to 8 billion nodes per count
 cargo test -p rinchess-core --release --test perft -- --ignored --nocapture
+
+# Search against the reference, and the transposition table at greater depths
+cargo test -p rinchess-search --release -- --include-ignored
 
 # Differential tests on 3 million positions
 cargo test -p rinchess-core --release --test differential -- --ignored --nocapture
@@ -123,7 +181,18 @@ cargo doc --workspace --no-deps
 
 ## Benchmarks
 
+Comparisons of search configurations are described in
+[benchmarks/README.md](benchmarks/README.md). For example:
+
 ```sh
+target/release/rinchess-bench run --depth 5 --config alpha-beta --config full
+target/release/rinchess-bench ablation    # about 90 seconds
+```
+
+Microbenchmarks use Criterion:
+
+```sh
+cargo bench -p rinchess-search
 cargo bench -p rinchess-core              # everything, about a minute
 cargo bench -p rinchess-core -- perft     # only names containing "perft"
 ```
@@ -143,6 +212,8 @@ otherwise idle machine.
 - Repetitions are counted from the position a `Game` starts from, since a FEN
   does not record earlier positions.
 - Only standard chess is supported, without Chess960 castling.
+- The search is single-threaded and has no selective pruning. Its limitations are
+  listed in its architecture document. Playing strength has not been measured.
 - SAN, PGN, clocks, resignation, and draw offers are not implemented.
 
 ## Licensing note
