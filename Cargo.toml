@@ -1,6 +1,21 @@
-[package]
-name = "rinchess"
+[workspace]
+resolver = "3"
+members = ["crates/rinchess-core"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+publish = false
 
-[dependencies]
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+# Move-tree tests are far too slow without optimization. Debug assertions and
+# overflow checks stay enabled, so `cargo test` still exercises them.
+[profile.test]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

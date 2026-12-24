@@ -1,0 +1,25 @@
+[package]
+name = "rinchess-core"
+description = "Algorithm-independent chess environment: rules, positions, and games."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+# Independent rules oracle, used only by the differential tests (GPL-3.0-or-later).
+shakmaty = "0.30.3"
+
+# Criterion provides its own harness; the library has no built-in benchmarks.
+[lib]
+bench = false
+
+[[bench]]
+name = "core"
+harness = false
