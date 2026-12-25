@@ -253,6 +253,120 @@ operations to the CPU silently (`PYTORCH_ENABLE_MPS_FALLBACK`) is disabled.
 > only. It is unknown whether real Macs are affected. **Run the check on the machine that
 > will train before trusting any result from `mps`.**
 
+## Benchmarks
+
+```sh
+cargo bench -p rinchess-rl                                                     # native
+uv run --locked python benchmarks/bench.py --dataset datasets/starts-10k       # Python
+```
+
+Each takes less than a minute. The numbers below are medians in microseconds with the
+quartiles in brackets, from release builds on a macOS virtual machine with 4 cores of an
+Apple M4 Pro and 6 GB of memory, Python 3.13, NumPy 2.5.5, and PyTorch 2.16.0. Other
+programs were running (load about 2). Expect other numbers on other machines.
+
+### Native parts
+
+Criterion's estimates of the time per batch in µs, H = 8. Entering the thread pool is included.
+
+| B | step, 1 thread | step, 4 threads | observe, 1 thread | observe, 4 threads | relations, 1 thread | relations, 4 threads |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1.3 | 1.2 | 0.3 | 0.2 | 10.5 | 10.9 |
+| 16 | 15.3 | 15.8 | 2.3 | 2.2 | 47.6 | 54.0 |
+| 64 | 55.8 | 38.7 | 10.9 | 20.8 | 149 | 69.3 |
+| 128 | 99.8 | 51.6 | 22.9 | 22.7 | 274 | 116 |
+| 256 | 190 | 80.4 | 44.8 | 37.6 | 542 | 195 |
+| 512 | 378 | 139 | 80.2 | 50.8 | 1,035 | 351 |
+| 1024 | 756 | 247 | 163 | 88.4 | 2,094 | 641 |
+
+For one middlegame position, generating the legal moves takes 49 ns, the sorted and encoded
+actions 353 ns (`auto`) or 364 ns (`explicit`), and playing and undoing a move 39 ns.
+
+### `VectorChessEnv.step` with the observation of all slots, H = 8, in µs
+
+| B | 1 thread | per second | 4 threads | per second | `observe` alone, 4 threads |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 5.0 [4.8, 5.2] | 201,661 | 5.0 [4.7, 5.2] | 201,698 | 2.4 [2.4, 2.4] |
+| 16 | 18.3 [17.5, 19.5] | 872,739 | 18.2 [17.3, 19.4] | 880,725 | 4.5 [4.5, 4.6] |
+| 64 | 62.1 [59.8, 65.4] | 1,029,841 | 61.6 [48.6, 73.2] | 1,038,537 | 19.3 [16.8, 23.2] |
+| 128 | 119 [113, 124] | 1,077,327 | 93.0 [78.4, 105.0] | 1,376,041 | 28.8 [24.9, 35.0] |
+| 256 | 237 [224, 250] | 1,078,746 | 129 [115, 146] | 1,990,607 | 43.0 [31.1, 50.3] |
+| 512 | 450 [424, 479] | 1,138,514 | 202 [182, 228] | 2,534,126 | 58.5 [43.3, 67.3] |
+| 1024 | 900 [853, 955] | 1,137,252 | 341 [319, 372] | 3,002,571 | 88.7 [76.5, 102.7] |
+
+### 256 games, one thread, in µs
+
+| one call per game, without arrays | one call per batch, with arrays |
+|---:|---:|
+| 484 [389, 531] | 216 [195, 227] |
+
+### `pair_features`, 4 threads, in µs
+
+| B | tokens | geometry | attacks | geometry+attacks | full | full, 1 thread | full, MiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0.5 [0.5, 0.5] | 0.5 [0.5, 0.5] | 12.2 [9.9, 15.0] | 12.1 [9.9, 14.8] | 12.4 [10.0, 15.2] | 17.4 [14.8, 20.0] | 0.01 |
+| 16 | 0.5 [0.5, 0.5] | 0.5 [0.5, 0.5] | 58.6 [55.8, 61.7] | 58.1 [56.3, 60.8] | 58.3 [57.1, 60.6] | 51.8 [49.3, 53.7] | 0.12 |
+| 64 | 0.5 [0.5, 0.5] | 0.5 [0.5, 0.5] | 77.7 [61.8, 91.6] | 77.7 [60.6, 90.9] | 78.8 [62.9, 92.7] | 150 [145, 157] | 0.50 |
+| 128 | 0.5 [0.5, 0.5] | 0.5 [0.5, 0.5] | 127 [116, 136] | 128 [117, 138] | 127 [114, 136] | 285 [276, 297] | 1.00 |
+| 256 | 0.5 [0.5, 0.5] | 0.5 [0.5, 0.5] | 212 [204, 224] | 211 [204, 223] | 210 [203, 220] | 546 [533, 559] | 2.00 |
+| 512 | 0.5 [0.5, 0.5] | 0.5 [0.5, 0.5] | 394 [371, 430] | 381 [368, 404] | 380 [369, 400] | 1,137 [1,113, 1,162] | 4.00 |
+| 1024 | 0.5 [0.5, 0.5] | 0.5 [0.5, 0.5] | 708 [696, 729] | 703 [689, 721] | 704 [692, 723] | 2,171 [2,130, 2,287] | 8.00 |
+
+### Starts from a dataset, 4 threads, in µs
+
+| B | `sample` | `reset_from` with replay and observation |
+|---:|---:|---:|
+| 1 | 0.8 [0.8, 0.9] | 16.8 [13.8, 20.8] |
+| 16 | 0.9 [0.9, 0.9] | 52.4 [50.6, 54.7] |
+| 64 | 1.0 [1.0, 1.0] | 104 [97, 116] |
+| 128 | 1.2 [1.2, 1.2] | 152 [141, 167] |
+| 256 | 1.5 [1.4, 1.5] | 295 [278, 323] |
+| 512 | 2.1 [2.0, 2.1] | 597 [574, 637] |
+| 1024 | 3.3 [3.3, 3.3] | 1,198 [1,154, 1,257] |
+
+10000 starts: 1,367,722 bytes in shards (136.8 per start), about 2,802,925 bytes in memory, opened and verified in 33 ms.
+
+### To PyTorch, synchronized, in µs
+
+| B | `from_numpy` for 10 arrays | `model_inputs`, cpu | `pair_channels`, cpu | `model_inputs`, mps | `pair_channels`, mps |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 3.0 [3.0, 3.0] | 8.6 [8.5, 8.8] | 123 [119, 130] | 3,209 [3,078, 3,911] | 2,479 [2,404, 2,750] |
+| 16 | 3.1 [3.0, 3.2] | 10.1 [10.0, 10.3] | 917 [894, 947] | 3,070 [2,979, 3,452] | 2,873 [2,383, 3,012] |
+| 64 | 3.1 [3.0, 3.3] | 14.9 [14.8, 15.0] | 1,319 [1,289, 1,367] | 3,124 [3,000, 3,346] | 2,841 [2,726, 3,560] |
+| 128 | 3.0 [3.0, 3.1] | 51.4 [45.7, 54.9] | 1,853 [1,809, 1,917] | 3,058 [2,961, 3,495] | 3,351 [3,122, 3,733] |
+| 256 | 3.1 [3.0, 3.2] | 61.5 [57.0, 64.5] | 3,084 [2,764, 3,911] | 3,071 [2,882, 3,528] | 4,318 [4,207, 4,652] |
+| 512 | 3.0 [3.0, 3.0] | 80.7 [76.2, 83.6] | not measured | 3,204 [3,117, 3,635] | not measured |
+| 1024 | 3.0 [3.0, 3.0] | 251 [241, 263] | not measured | 3,629 [3,534, 4,185] | not measured |
+
+Not measured: cuda, which is not available.
+
+### Memory after 100 steps, H = 8
+
+| B | added peak resident memory, MiB | one observation, KiB | mean actions |
+|---:|---:|---:|---:|
+| 1 | 0.7 | 1 | 50.0 |
+| 64 | 2.2 | 59 | 33.2 |
+| 256 | 6.5 | 240 | 31.4 |
+| 1024 | 22.4 | 1,006 | 30.9 |
+
+### Estimated size of 200,000 transitions with 30.9 actions per state
+
+| layout | bytes each | MiB |
+|---:|---:|---:|
+| moves only: replay the prefix to rebuild a state | 11 | 2.1 |
+| one board per state, shared by H frames and the next state | 84 | 16.0 |
+| the same with the legal actions of each state | 241 | 46.0 |
+| independent rows with H = 8 for state and next state | 1369 | 261.1 |
+| for comparison: attacks and between, both states | 16384 | 3,125 |
+
+A full batch of 256 boards needs 2 MiB of attack and ray features but 72 MiB as dense `float32`
+channels, which is why relations should not be stored. The replay sizes are arithmetic: board 64
+bytes, context 11 (one byte each), move 2, five bytes per legal action, and 9 for the action number,
+actor, reward, end, and episode. Rows of the first three layouts find the next state in the next row.
+
+Transfers to `mps` include two synchronizations and cost about 3 ms on this virtual GPU, whatever
+the size.
+
 ## Development
 
 ```sh
@@ -266,6 +380,7 @@ uv run --locked mypy
 | `python/rinchess_rl/` | the package; `_native.pyi` describes the extension |
 | `configs/` | datasets and opening families for training |
 | `examples/` | random play and the device check |
+| `benchmarks/` | measurements |
 | `tests/` | among others, a comparison with python-chess, which is only used there |
 
 To remove everything that these commands created:

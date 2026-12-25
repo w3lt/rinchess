@@ -64,6 +64,6 @@ ignore = ["D105", "D107", "D203", "D213"]
 "tests/*" = ["D103"]
 
 [tool.mypy]
-files = ["python", "tests", "examples"]
+files = ["python", "tests", "examples", "benchmarks"]
 mypy_path = "python:examples"
 strict = true
