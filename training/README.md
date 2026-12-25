@@ -244,15 +244,19 @@ uv run --locked pytest tests/test_tensors.py
 
 The check performs one update of a disposable network on real observations with every
 operation the next phase needs, on each device, and compares it with the CPU. The loss may
-differ by 1e-5 and each gradient by 1e-3 of its largest element. Moving unsupported
-operations to the CPU silently (`PYTORCH_ENABLE_MPS_FALLBACK`) is disabled.
+differ by 1e-5 and each gradient by 1e-3 of its largest element. The unmodified
+`nn.Linear` is checked separately: its output and the gradients of input, weight, and bias
+may differ by 1e-4, for 1 to 256 rows. Numbers that are not finite always fail. Moving
+unsupported operations to the CPU silently (`PYTORCH_ENABLE_MPS_FALLBACK`) is disabled.
 
 > **Defect found.** With PyTorch 2.16.0 on the virtual GPU of a macOS 26.6 guest,
 > `nn.Linear` on `mps` ignores its bias for batches larger than 1, without any error.
 > `F.linear(x, weight) + bias` is correct, and so are all other operations that were
-> checked. The check reports the defect and fails; the test expects it in virtual machines
-> only. It is unknown whether real Macs are affected. **Run the check on the machine that
-> will train before trusting any result from `mps`.**
+> checked, including the gradients of `nn.Linear`. The check reports the defect and fails.
+> The test expects a failure only in virtual Macs, only for more than one row, and only if
+> the output lacks exactly the bias and all gradients are correct. It is unknown whether
+> real Macs are affected. **Run the check on the machine that will train before trusting
+> any result from `mps`.**
 
 ## Benchmarks
 

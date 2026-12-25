@@ -33,9 +33,11 @@ CHANNELS = 18
 LOSS_TOLERANCE = 1e-5
 """Allowed difference of the loss between two devices, relative and absolute."""
 LAYER_TOLERANCE = 1e-4
-"""Allowed difference of the output of a single layer with values of about 1."""
+"""Allowed difference of the output and the gradients of a single layer, see ``largest_error``."""
 GRADIENT_TOLERANCE = 1e-3
 """Allowed difference of a gradient, relative to its largest element."""
+LINEAR_BATCHES = (1, 2, 3, 64, 256)
+"""How many rows ``nn.Linear`` is checked with."""
 
 
 def largest_error(found: Tensor, expected: Tensor, unit: float = 1.0) -> float:
@@ -53,8 +55,9 @@ class Linear(nn.Linear):
     """A linear layer that adds its bias in a separate operation.
 
     With PyTorch 2.16.0 on the virtual GPU of a macOS guest, ``nn.Linear`` ignores its
-    bias without an error. ``bias_defect`` looks for that. This layer lets all other
-    operations be compared there too.
+    bias without an error. ``linear_errors`` looks for that. This layer lets all other
+    operations be compared there too. It is only for this program: a model must use
+    ``nn.Linear`` and not be trained where that is wrong.
     """
 
     def forward(self, input: Tensor) -> Tensor:
@@ -62,15 +65,88 @@ class Linear(nn.Linear):
         return functional.linear(input, self.weight) + self.bias
 
 
-def bias_defect(device: torch.device) -> float:
-    """Return the largest error of ``nn.Linear`` compared with the CPU."""
+@dataclass(frozen=True)
+class LinearErrors:
+    """The errors of ``nn.Linear``, see ``largest_error``."""
+
+    output: float
+    output_without_bias: float
+    """The error of the output if the layer had no bias."""
+    input_gradient: float
+    weight_gradient: float
+    bias_gradient: float
+
+    def __str__(self) -> str:
+        return ", ".join(f"{name} {error:.1e}" for name, error in vars(self).items())
+
+    @property
+    def _has_exact_gradients(self) -> bool:
+        gradients = (self.input_gradient, self.weight_gradient, self.bias_gradient)
+        return all(error <= LAYER_TOLERANCE for error in gradients)
+
+    @property
+    def is_exact(self) -> bool:
+        """Whether the output and all gradients are within the tolerance."""
+        return self.output <= LAYER_TOLERANCE and self._has_exact_gradients
+
+    @property
+    def is_only_the_bias_missing(self) -> bool:
+        """Whether the output lacks exactly the bias and all gradients are correct."""
+        is_missing = self.output_without_bias <= LAYER_TOLERANCE < self.output
+        return is_missing and self._has_exact_gradients
+
+
+def example_layer() -> nn.Linear:
+    """Return a layer of PyTorch itself, always with the same parameters."""
     torch.manual_seed(0)
-    layer = nn.Linear(11, 16)
-    batch = torch.randn(64, 11)
-    with torch.no_grad():
-        expected = layer(batch)
-        found = copy.deepcopy(layer).to(device)(batch.to(device)).cpu()
-    return largest_error(found, expected)
+    return nn.Linear(11, 16)
+
+
+def linear_results(layer: nn.Linear, batch: int, device: torch.device) -> dict[str, Tensor]:
+    """Return the output and all gradients of a layer for a random batch.
+
+    The gradient of the output is given, so a wrong output does not make the other
+    gradients wrong.
+    """
+    generator = torch.Generator().manual_seed(batch)
+    input = torch.randn(batch, layer.in_features, generator=generator)
+    gradient = torch.randn(batch, layer.out_features, generator=generator)
+    layer = copy.deepcopy(layer).to(device)
+    input = input.to(device).requires_grad_()
+    output = layer(input)
+    output.backward(gradient.to(device))
+    results = {
+        "output": output.detach(),
+        "input_gradient": input.grad,
+        "weight_gradient": layer.weight.grad,
+        "bias_gradient": layer.bias.grad,
+    }
+    return {name: tensor.cpu() for name, tensor in results.items() if tensor is not None}
+
+
+def compare_linear(
+    found: dict[str, Tensor], expected: dict[str, Tensor], bias: Tensor
+) -> LinearErrors:
+    """Compare two results of ``linear_results`` for a layer with this bias."""
+    errors = {name: largest_error(found[name], expected[name]) for name in expected}
+    without_bias = largest_error(found["output"], expected["output"] - bias.detach())
+    return LinearErrors(output_without_bias=without_bias, **errors)
+
+
+def linear_errors(device: torch.device, batch: int) -> LinearErrors:
+    """Compare ``nn.Linear`` on a device with the CPU, forward and backward."""
+    layer = example_layer()
+    expected = linear_results(layer, batch, torch.device("cpu"))
+    return compare_linear(linear_results(layer, batch, device), expected, layer.bias)
+
+
+def is_known_defect(kind: str, batch: int, errors: LinearErrors) -> bool:
+    """Return whether these errors are the defect of virtual Macs and nothing else.
+
+    There, ``nn.Linear`` ignores its bias for batches larger than 1. Its gradients are
+    correct. Any other error, device, or batch is something new.
+    """
+    return kind == "mps" and batch > 1 and errors.is_only_the_bias_missing and is_virtual_mac()
 
 
 def is_virtual_mac() -> bool:
@@ -260,11 +336,16 @@ def main() -> None:
             f"{device}: all operations ran there; difference from the CPU: loss {loss:.1e}, "
             f"gradients {gradient:.1e} ({'within' if is_equal else 'OUTSIDE'} the tolerances)"
         )
-        defect = bias_defect(device)
-        is_defective = not defect <= LAYER_TOLERANCE
-        if is_defective:
-            print(f"{device}: DEFECT: nn.Linear is wrong by {defect:.1e}, do not train here")
-        failed = failed or not is_equal or is_defective
+        is_wrong = not is_equal
+        for batch in LINEAR_BATCHES:
+            errors = linear_errors(device, batch)
+            if not errors.is_exact:
+                problem = "ignores its bias" if errors.is_only_the_bias_missing else "is wrong"
+                print(f"{device}: DEFECT: nn.Linear {problem} for {batch} rows: {errors}")
+                is_wrong = True
+        if is_wrong:
+            print(f"{device}: do not train here")
+            failed = True
     for kind in {"mps", "cuda"} - set(kinds):
         print(f"{kind}: untested, not available")
     if failed:

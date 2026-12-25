@@ -79,13 +79,14 @@ def test_one_update_agrees_with_the_cpu(device: str) -> None:
         assert gradient <= device_check.GRADIENT_TOLERANCE
 
 
+@pytest.mark.parametrize("batch", device_check.LINEAR_BATCHES)
 @pytest.mark.parametrize("device", DEVICES)
-def test_linear_layers_add_their_bias(device: str) -> None:
-    error = device_check.bias_defect(torch.device(device))
-    if device == "mps" and error > device_check.LAYER_TOLERANCE and device_check.is_virtual_mac():
+def test_native_linear_layers_agree_with_the_cpu(device: str, batch: int) -> None:
+    errors = device_check.linear_errors(torch.device(device), batch)
+    if device_check.is_known_defect(device, batch, errors):
         # On a real Mac this is a failure: training would be wrong without any error.
-        pytest.xfail(f"nn.Linear is wrong by {error:.1e} on this virtual GPU")
-    assert error <= device_check.LAYER_TOLERANCE
+        pytest.xfail("nn.Linear ignores its bias on this virtual GPU, all else is correct")
+    assert errors.is_exact, errors
 
 
 def test_terminal_rows_must_be_removed() -> None:
