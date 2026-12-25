@@ -101,6 +101,16 @@ def operations(model: QNetwork, inputs: ModelInputs) -> int:
     return int(counter.get_total_flops())
 
 
+def retained(model: QNetwork, inputs: ModelInputs, allocated: Callable[[], int]) -> int:
+    """Return how many bytes a forward pass keeps on the device for the backward pass."""
+    model.zero_grad(set_to_none=True)
+    before = allocated()
+    loss = probe_loss(model(inputs), inputs.legal_mask)
+    after = allocated()
+    del loss
+    return after - before
+
+
 def child(task: dict[str, Any]) -> None:
     """Measure one configuration and print the result as JSON."""
     device, seconds = task["device"], task["seconds"]
@@ -136,8 +146,10 @@ def child(task: dict[str, Any]) -> None:
     result["resident_before"], result["resident_peak"] = before, resident()
     if device == "mps":
         result["device_memory"] = torch.mps.driver_allocated_memory()
+        result["retained"] = retained(model, inputs, torch.mps.current_allocated_memory)
     elif device == "cuda":
         result["device_memory"] = torch.cuda.max_memory_allocated()
+        result["retained"] = retained(model, inputs, torch.cuda.memory_allocated)
     if task["count"]:
         result["operations"] = operations(model, inputs)
     print(json.dumps(result))
@@ -177,9 +189,14 @@ def run(
 
 
 def used(result: dict[str, Any]) -> int:
-    """Return the memory for data in bytes: of the device, or added to the process."""
-    added: int = result["resident_peak"] - result["resident_before"]
-    return max(added, result.get("device_memory", 0))
+    """Return the memory in bytes that grows with the batch, to predict the next one.
+
+    The snapshot of a device is useless for that, because it contains memory that the
+    driver keeps in reserve, about 1 GiB on ``mps`` even for small batches.
+    """
+    if "retained" in result:
+        return int(result["retained"])
+    return int(result["resident_peak"] - result["resident_before"])
 
 
 def cells(result: dict[str, Any], batch: int) -> list[str]:
@@ -191,6 +208,8 @@ def cells(result: dict[str, Any], batch: int) -> list[str]:
     snapshot = result.get("device_memory")
     found.append(f"{result['resident_peak'] / 2**20:,.0f}")
     found.append("unavailable" if snapshot is None else f"{snapshot / 2**20:,.0f}")
+    kept = result.get("retained")
+    found.append("unavailable" if kept is None else f"{kept / 2**20:,.0f}")
     return found
 
 
@@ -201,6 +220,7 @@ TIMES = [
     "boards/s",
     "peak RSS, MiB",
     "device snapshot, MiB",
+    "kept for backward, MiB",
 ]
 
 
