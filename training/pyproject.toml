@@ -1,0 +1,69 @@
+[build-system]
+requires = ["maturin>=1.17,<2"]
+build-backend = "maturin"
+
+[project]
+name = "rinchess-rl"
+version = "0.1.0"
+description = "Batched chess environments of RinChess for reinforcement learning."
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = ["numpy>=2.5,<3"]
+
+[project.optional-dependencies]
+torch = ["torch>=2.16,<3"]
+
+# Everything for development, including Torch, which only `rinchess_rl.tensors`
+# needs. The README explains how to install without it.
+[dependency-groups]
+dev = [
+    # An independent implementation of the rules. GPL, so only for tests.
+    "chess>=2.0,<3",
+    "maturin>=1.17,<2",
+    "mypy>=2.5,<3",
+    "pytest>=9.2,<10",
+    "ruff>=0.17.8,<0.18",
+    "torch>=2.16,<3",
+]
+
+[tool.uv]
+# The extension is built by `maturin develop`, which shares the build directory
+# and the settings of the Cargo workspace. `uv` only provides the environment.
+package = false
+
+# The default wheels for Linux contain CUDA. Everything here runs without it.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[tool.maturin]
+manifest-path = "../crates/rinchess-python/Cargo.toml"
+module-name = "rinchess_rl._native"
+python-source = "python"
+features = ["extension"]
+strip = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["examples"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["B", "D", "E", "F", "I", "N", "NPY", "PT", "RUF", "SIM", "UP", "W"]
+ignore = ["D105", "D107", "D203", "D213"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D103"]
+
+[tool.mypy]
+files = ["python", "tests", "examples"]
+mypy_path = "python:examples"
+strict = true
