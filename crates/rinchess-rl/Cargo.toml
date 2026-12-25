@@ -15,5 +15,12 @@ workspace = true
 rayon = "1.12.0"
 rinchess-core = { path = "../rinchess-core" }
 
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
 [lib]
 bench = false
+
+[[bench]]
+name = "rl"
+harness = false

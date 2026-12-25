@@ -553,6 +553,7 @@ dependencies = [
 name = "rinchess-rl"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "rayon",
  "rinchess-core",
 ]
