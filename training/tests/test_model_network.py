@@ -46,6 +46,9 @@ CONFIGS = {
         explicit_bias=False,
         geometry_mlp=False,
     ),
+    "hybrid": preset("tiny", decoder="direct"),
+    "separate": preset("tiny", decoder="direct", influence_heads=(0, 4, 4)),
+    "reads-only": preset("tiny", decoder="direct", global_feedback=False, edge_feedback=False),
     "edges": preset("tiny", **SPATIAL),
     "edges-tokens": preset(
         "tiny", **SPATIAL, relations="tokens", explicit_bias=False, geometry_mlp=False

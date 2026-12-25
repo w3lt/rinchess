@@ -33,14 +33,8 @@ class QNetwork(nn.Module):
     def __init__(self, config: ModelConfig) -> None:
         """Create all modules that this configuration uses, and no others."""
         super().__init__()
-        missing = {
-            "influence_heads": config.backbone == "relational"
-            and config.influence_heads != (config.heads, 0, 0),
-            "gated_influence": config.gated_influence,
-            "decoder": config.decoder != "direct",
-        }
-        if any(missing.values()):
-            raise NotImplementedError([name for name, is_used in missing.items() if is_used])
+        if config.decoder != "direct":
+            raise NotImplementedError("the relational decoder")
         self.config = config
         self.squares = SquareEncoder(config)
         self.history = HistoryEncoder(config) if config.history > 1 else None

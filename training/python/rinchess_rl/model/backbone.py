@@ -8,6 +8,7 @@ from torch import Tensor, nn
 
 from rinchess_rl.model.config import ModelConfig
 from rinchess_rl.model.edges import EdgeUpdate, pair_mask
+from rinchess_rl.model.influence import Influence, side_masks
 from rinchess_rl.model.inputs import ModelInputs
 from rinchess_rl.model.layers import CrossAttention, FeedForward, Read, ResidualLinear
 
@@ -119,8 +120,7 @@ class RelationalBlock(nn.Module):
         self.piece_bias = PairBias(channels, heads) if explicit else None
         self.piece_feed = FeedForward(width, config.expansion, depth)
 
-        self.influence = CrossAttention(square, width, square, heads, depth)
-        self.influence_bias = nn.Linear(channels, heads, bias=False) if explicit else None
+        self.influence = Influence(config)
         self.square_feed = FeedForward(square, config.expansion, depth)
 
         self.inspection = CrossAttention(width, square, width, heads, depth)
@@ -151,15 +151,13 @@ class RelationalBlock(nn.Module):
         pieces = pieces + self.piece_attention(pieces, pieces, mask, bias) * exists
         pieces = pieces + self.piece_feed(pieces) * exists
 
-        # The features always lead from the piece to the square, whoever reads.
-        bias = None
-        if self.influence_bias is not None:
-            bias = self.influence_bias(inputs.piece_to_square).permute(0, 3, 2, 1)
-        squares = squares + self.influence(board + squares, pieces, mask, bias)
+        groups = side_masks(inputs.pieces.gather(1, inputs.piece_square), mask)
+        squares = squares + self.influence(board + squares, pieces, groups, inputs.piece_to_square)
         squares = squares + self.square_feed(board + squares)
 
         bias = None
         if self.inspection_bias is not None:
+            # The features lead from the piece to the square here too.
             bias = self.inspection_bias(inputs.piece_to_square).permute(0, 3, 1, 2)
         pieces = pieces + self.inspection(pieces, board + squares, None, bias) * exists
 
