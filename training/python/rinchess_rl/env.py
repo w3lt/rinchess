@@ -10,6 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from rinchess_rl import _native
+from rinchess_rl._native import BatchError
 from rinchess_rl.dataset import Dataset
 
 type DrawPolicy = Literal["auto", "explicit"]
@@ -215,7 +216,14 @@ class VectorChessEnv:
         generations = np.asarray(generations)
         if generations.dtype != np.int64:
             raise TypeError(f"generations must be int64, not {generations.dtype}")
-        transition, observation = self._native.step(actions.astype(np.int64), generations)
+        indices = actions.astype(np.int64)
+        if actions.dtype.kind == "u" and (indices < 0).any():
+            # Numbers from 2**63 become negative, and the largest one NO_ACTION.
+            slots = np.flatnonzero(indices < 0).tolist()
+            raise BatchError(
+                f"nothing was changed because the actions of slots {slots} exceed int64"
+            )
+        transition, observation = self._native.step(indices, generations)
         return StepResult(observation=Observation(**observation), **transition)
 
     def observe(self) -> Observation:

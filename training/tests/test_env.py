@@ -238,6 +238,33 @@ def test_returned_arrays_never_change() -> None:
             np.testing.assert_array_equal(array, copy[name], err_msg=name)
 
 
+@pytest.mark.parametrize("action", [2**63, 2**64 - 2, 2**64 - 1])
+@pytest.mark.parametrize("is_current", [False, True])
+def test_actions_beyond_int64_are_rejected(action: int, is_current: bool) -> None:
+    # 2**64 - 1 has the bits of NO_ACTION, which would skip the slot and its generation.
+    env = VectorChessEnv(3)
+    before = env.reset()
+    state = [env.diagnostics(slot) for slot in range(3)]
+    generations = before.generation.copy()
+    if not is_current:
+        generations[1] += 1
+    with pytest.raises(BatchError, match=r"slot 1:|slots \[1\]"):
+        env.step(np.array([0, action, 0], np.uint64), generations)
+    assert_same(env.observe(), before)
+    assert [env.diagnostics(slot) for slot in range(3)] == state
+    assert env.step(np.zeros(3, np.uint64), before.generation).stepped.all()
+
+
+@pytest.mark.parametrize("code", "bhilqBHILQ")
+def test_all_integer_types_are_accepted(code: str) -> None:
+    env = VectorChessEnv(2)
+    actions = np.array([19, 0], code)
+    if actions.dtype.kind == "i":
+        actions[1] = NO_ACTION
+    result = env.step(actions, env.reset().generation)
+    np.testing.assert_array_equal(result.stepped, [True, actions.dtype.kind == "u"])
+
+
 def test_threads_do_not_change_trajectories() -> None:
     def run(workers: int) -> list[Observation | StepResult]:
         env = VectorChessEnv(64, workers=workers, draw_policy="explicit", max_plies=70)
