@@ -556,6 +556,9 @@ dependencies = [
  "criterion",
  "rayon",
  "rinchess-core",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

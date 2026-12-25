@@ -36,7 +36,10 @@
 //! - [`encode`] defines how states and actions become numbers.
 //! - [`relations`] computes features of pairs of squares.
 //! - [`vector`] runs many episodes at once.
+//! - [`dataset`] stores and samples the starts of episodes.
 
+pub mod dataset;
+pub mod digest;
 pub mod encode;
 pub mod episode;
 pub mod relations;
