@@ -7,6 +7,7 @@ import torch
 from torch import Tensor, nn
 
 from rinchess_rl.model.config import ModelConfig
+from rinchess_rl.model.edges import EdgeUpdate, pair_mask
 from rinchess_rl.model.inputs import ModelInputs
 from rinchess_rl.model.layers import CrossAttention, FeedForward, Read, ResidualLinear
 
@@ -23,6 +24,8 @@ class Streams:
     """``[B, K, D]``."""
     pieces: Tensor | None = None
     """``[B, P, D]``: zero for padding, ``None`` in the baseline."""
+    edges: Tensor | None = None
+    """``[B, P, P, E]``: zero for padding, ``None`` without states of pairs."""
 
     @property
     def space(self) -> Tensor:
@@ -95,7 +98,7 @@ class SquareBlock(nn.Module):
 
 
 class RelationalBlock(nn.Module):
-    """Pieces read pieces, squares read pieces, and pieces read squares."""
+    """Pairs change first. Then pieces read pieces, squares pieces, and pieces squares."""
 
     def __init__(self, config: ModelConfig) -> None:
         """Create the layers that this configuration uses."""
@@ -103,6 +106,14 @@ class RelationalBlock(nn.Module):
         width, square, heads = config.width, config.square_width, config.heads
         depth, channels = config.blocks, config.relation_channels
         explicit = config.explicit_bias
+        sources = {"pieces": (width, width), "squares": (square, width)}
+
+        self.edge_update: EdgeUpdate | None = None
+        if config.dynamic_edges:
+            self.edge_update = EdgeUpdate(config)
+            self.edge_norm = nn.LayerNorm(config.edge_width)
+            self.edge_bias = PairBias(config.edge_width, heads)
+            sources["edges"] = (config.edge_width, config.edge_read_width)
 
         self.piece_attention = CrossAttention(width, width, width, heads, depth)
         self.piece_bias = PairBias(channels, heads) if explicit else None
@@ -115,7 +126,6 @@ class RelationalBlock(nn.Module):
         self.inspection = CrossAttention(width, square, width, heads, depth)
         self.inspection_bias = nn.Linear(channels, heads, bias=False) if explicit else None
 
-        sources = {"pieces": (width, width), "squares": (square, width)}
         self.read = GlobalUpdate(config, sources)
         self.piece_feedback = self.square_feedback = None
         if config.global_feedback:
@@ -129,7 +139,15 @@ class RelationalBlock(nn.Module):
         exists = mask[:, :, None]
         board, squares, pieces = streams.board, streams.squares, streams.pieces
 
+        # These still see the pieces and the global tokens of the previous block.
+        edges = streams.edges
+        if self.edge_update is not None:
+            edges = self.edge_update(edges, pieces, streams.globals, mask)
+
         bias = None if self.piece_bias is None else self.piece_bias(inputs.piece_to_piece)
+        if self.edge_update is not None:
+            learned = self.edge_bias(self.edge_norm(edges))
+            bias = learned if bias is None else bias + learned
         pieces = pieces + self.piece_attention(pieces, pieces, mask, bias) * exists
         pieces = pieces + self.piece_feed(pieces) * exists
 
@@ -145,13 +163,17 @@ class RelationalBlock(nn.Module):
             bias = self.inspection_bias(inputs.piece_to_square).permute(0, 3, 1, 2)
         pieces = pieces + self.inspection(pieces, board + squares, None, bias) * exists
 
-        tokens = self.read(
-            streams.globals, {"pieces": (pieces, mask), "squares": (board + squares, None)}
-        )
+        sources: dict[str, tuple[Tensor, Tensor | None]] = {
+            "pieces": (pieces, mask),
+            "squares": (board + squares, None),
+        }
+        if edges is not None:
+            sources["edges"] = (edges.flatten(1, 2), pair_mask(mask).flatten(1))
+        tokens = self.read(streams.globals, sources)
         if self.piece_feedback is not None and self.square_feedback is not None:
             pieces = pieces + self.piece_feedback(pieces, tokens, None) * exists
             squares = squares + self.square_feedback(board + squares, tokens, None)
-        return Streams(board, squares, tokens, pieces)
+        return Streams(board, squares, tokens, pieces, edges)
 
 
 class PairBias(nn.Module):

@@ -113,27 +113,3 @@ class GlobalEncoder(nn.Module):
         numbers = torch.stack(flags + counters, dim=1)
         found: Tensor = self.numbers(numbers) + self.target(context[:, _TARGET].long())
         return self.tokens + found[:, None]
-
-
-class EdgeEncoder(nn.Module):
-    """The first state of the pairs of pieces."""
-
-    def __init__(self, config: ModelConfig) -> None:
-        """Create a projection of the explicit features, if there are any."""
-        super().__init__()
-        self.width = config.edge_width
-        channels = config.relation_channels
-        self.project = nn.Linear(channels, config.edge_width) if channels else None
-
-    def forward(self, relations: Tensor | None, mask: Tensor) -> Tensor:
-        """Return ``[B, P, P, E]``, zero for pairs with padding and without features."""
-        pairs = pair_mask(mask)
-        if self.project is None or relations is None:
-            return torch.zeros((*pairs.shape[:3], self.width), device=mask.device)
-        found: Tensor = self.project(relations) * pairs
-        return found
-
-
-def pair_mask(mask: Tensor) -> Tensor:
-    """Return ``[B, P, P, 1]``: whether both pieces of a pair exist."""
-    return (mask[:, :, None] & mask[:, None, :])[..., None]

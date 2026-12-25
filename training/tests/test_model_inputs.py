@@ -21,8 +21,8 @@ from rinchess_rl import (  # noqa: E402
 )
 from rinchess_rl.model import PRESETS, ModelConfig, prepare, preset  # noqa: E402
 from rinchess_rl.model.config import RELATION_CHANNELS  # noqa: E402
+from rinchess_rl.model.edges import EdgeEncoder  # noqa: E402
 from rinchess_rl.model.encoders import (  # noqa: E402
-    EdgeEncoder,
     GlobalEncoder,
     HistoryEncoder,
     PieceEncoder,

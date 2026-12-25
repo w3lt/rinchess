@@ -12,6 +12,7 @@ from rinchess_rl.model.decoder import (
     QValues,
     StandardHead,
 )
+from rinchess_rl.model.edges import EdgeEncoder
 from rinchess_rl.model.encoders import (
     PIECE_CODES,
     GlobalEncoder,
@@ -33,7 +34,6 @@ class QNetwork(nn.Module):
         """Create all modules that this configuration uses, and no others."""
         super().__init__()
         missing = {
-            "dynamic_edges": config.dynamic_edges,
             "influence_heads": config.backbone == "relational"
             and config.influence_heads != (config.heads, 0, 0),
             "gated_influence": config.gated_influence,
@@ -54,6 +54,7 @@ class QNetwork(nn.Module):
             # Without tokens for pieces, squares must show the current position themselves.
             self.occupancy = nn.Embedding(PIECE_CODES, config.square_width)
             block = SquareBlock
+        self.edges = EdgeEncoder(config) if config.dynamic_edges else None
         self.context = GlobalEncoder(config)
         self.blocks = nn.ModuleList(block(config) for _ in range(config.blocks))
         self.actions = ActionEncoder(config)
@@ -83,11 +84,14 @@ class QNetwork(nn.Module):
             board = board + self.history(inputs.history_pieces, inputs.history_valid)
         if self.occupancy is not None:
             board = board + self.occupancy(inputs.pieces)
-        pieces = None
+        pieces = edges = None
         if self.pieces is not None:
             square, mask = inputs.piece_square, inputs.piece_mask
             pieces = self.pieces(inputs.pieces.gather(1, square), square, mask, static)
-        return Streams(board, torch.zeros_like(board), self.context(inputs.context), pieces)
+        if self.edges is not None:
+            edges = self.edges(inputs.piece_to_piece, inputs.piece_mask)
+        context = self.context(inputs.context)
+        return Streams(board, torch.zeros_like(board), context, pieces, edges)
 
     def _check(self, inputs: ModelInputs) -> None:
         """Raise ``ValueError`` for inputs that were prepared for another configuration."""

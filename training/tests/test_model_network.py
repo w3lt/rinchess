@@ -30,7 +30,6 @@ from rinchess_rl.model import (  # noqa: E402
 )
 
 SPATIAL: dict[str, Any] = {
-    **NO_EDGES,
     "decoder": "direct",
     "gated_influence": False,
     "influence_heads": (8, 0, 0),
@@ -38,8 +37,17 @@ SPATIAL: dict[str, Any] = {
 CONFIGS = {
     "baseline": preset("tiny", **SQUARE),
     "baseline-standard": preset("tiny", **SQUARE, head="standard", global_feedback=False),
-    "spatial": preset("tiny", **SPATIAL),
+    "spatial": preset("tiny", **SPATIAL, **NO_EDGES),
     "spatial-tokens": preset(
+        "tiny",
+        **SPATIAL,
+        **NO_EDGES,
+        relations="tokens",
+        explicit_bias=False,
+        geometry_mlp=False,
+    ),
+    "edges": preset("tiny", **SPATIAL),
+    "edges-tokens": preset(
         "tiny", **SPATIAL, relations="tokens", explicit_bias=False, geometry_mlp=False
     ),
 }
