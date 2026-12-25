@@ -1,0 +1,36 @@
+# Experiment C: a small experiment to run twice. With node budgets, both runs
+# must play exactly the same games, whatever the number of workers.
+
+schema_version = 1
+name = "reproducibility"
+seed = 44
+
+[tournament]
+format = "round-robin"
+pairs = 4
+concurrency = 2
+max_plies = 300
+
+[openings]
+path = "../openings/default.toml"
+selection = "random"
+
+[limits]
+type = "nodes"
+nodes = 5000
+
+[recording]
+analysis = "full"
+
+[[engines]]
+name = "Classical"
+type = "native"
+
+[[engines]]
+name = "Material"
+type = "native"
+evaluator = "material"
+
+[[engines]]
+name = "Random"
+type = "random"

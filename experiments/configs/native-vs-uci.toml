@@ -1,0 +1,38 @@
+# Experiment D: the same engine inside the arena and behind UCI. Both must
+# choose the same moves, so every opening pair scores exactly one point.
+#
+# Needs target/release/rinchess: cargo build --workspace --release
+
+schema_version = 1
+name = "native-vs-uci"
+seed = 45
+
+[tournament]
+format = "match"
+pairs = 10
+concurrency = 2
+max_plies = 400
+
+[openings]
+path = "../openings/default.toml"
+
+[limits]
+type = "nodes"
+nodes = 20000
+
+[[engines]]
+name = "Native"
+type = "native"
+preset = "full"
+evaluator = "classical"
+hash_mib = 16
+
+[[engines]]
+name = "UCI"
+type = "uci"
+command = "../../target/release/rinchess"
+
+[engines.options]
+Hash = 16
+Evaluator = "classical"
+"Search Preset" = "full"

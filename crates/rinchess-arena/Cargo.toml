@@ -1,0 +1,48 @@
+[package]
+name = "rinchess-arena"
+description = "Tournament runner and experimental infrastructure for chess agents."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rinchess-core = { path = "../rinchess-core" }
+rinchess-search = { path = "../rinchess-search" }
+# Killing an engine together with its children, without `unsafe`.
+rustix = { version = "1.1.7", default-features = false, features = ["process", "std"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+# SIGINT and SIGTERM, without `unsafe`.
+signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
+# UCI options are sent in the order they are written, so it must be kept.
+toml = { version = "1.2.3", features = ["preserve_order"] }
+
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+# Independent readers of exported games, used only by tests (GPL-3.0-or-later).
+pgn-reader = "0.29.2"
+shakmaty = "0.30.3"
+
+# Criterion provides its own harness; the other targets have no benchmarks.
+[lib]
+bench = false
+
+[[bin]]
+name = "rinchess-arena"
+path = "src/main.rs"
+bench = false
+
+# A misbehaving UCI engine for the integration tests. Not meant for use.
+[[bin]]
+name = "arena-mock-engine"
+path = "tests/support/mock_engine.rs"
+test = false
+bench = false
+
+[[bench]]
+name = "arena"
+harness = false

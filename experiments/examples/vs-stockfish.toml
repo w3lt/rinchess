@@ -1,0 +1,47 @@
+# RinChess against a Stockfish that you provide.
+#
+# The arena neither contains nor downloads engines. Install Stockfish yourself
+# (it is licensed under GPL-3.0) and put the path of its executable below: an
+# absolute path, or one relative to this file. PATH is not searched.
+#
+# Look at the engine first:
+#   target/release/rinchess-arena inspect-engine /path/to/stockfish
+#
+# Both engines get the same time. Node counts of different engines mean
+# different things and would not be a fair budget. Stockfish at full strength
+# will win every game, which says little; its own strength limit gives an
+# informative score, but UCI_Elo refers to a rating scale and time control of
+# its authors, so the result is still only relative.
+
+schema_version = 1
+name = "vs-stockfish"
+seed = 1
+
+[tournament]
+format = "match"
+pairs = 20
+concurrency = 1
+
+[openings]
+path = "../openings/default.toml"
+selection = "random"
+
+[limits]
+type = "movetime"
+movetime_ms = 100
+
+[[engines]]
+name = "RinChess"
+type = "native"
+hash_mib = 16
+
+[[engines]]
+name = "Stockfish-1500"
+type = "uci"
+command = "engines/stockfish"                  # change this
+
+[engines.options]
+Threads = 1
+Hash = 16
+UCI_LimitStrength = true
+UCI_Elo = 1500

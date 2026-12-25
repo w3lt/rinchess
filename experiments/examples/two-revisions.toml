@@ -1,0 +1,53 @@
+# Is a new revision of RinChess stronger than the old one?
+#
+# Build the two revisions into separate directories, for example:
+#
+#   git worktree add ../rinchess-old <old revision>
+#   (cd ../rinchess-old && cargo build --release -p rinchess-uci)
+#   mkdir -p experiments/examples/engines
+#   cp ../rinchess-old/target/release/rinchess experiments/examples/engines/rinchess-old
+#   cargo build --release -p rinchess-uci
+#   cp target/release/rinchess experiments/examples/engines/rinchess-new
+#
+# The copies matter: rebuilding must not replace an engine during a run. The
+# arena notices it and records the checksums of both executables.
+#
+# The sequential test stops as soon as the evidence is sufficient. It asks
+# whether the new revision is 0 (H0) or 50 (H1) Elo stronger. A difference this
+# large may be decided within the 64 openings of the default suite. Smaller
+# differences need many more pairs, and therefore a larger suite.
+
+schema_version = 1
+name = "two-revisions"
+seed = 1
+
+[tournament]
+format = "match"
+pairs = 64
+concurrency = 2
+
+[openings]
+path = "../openings/default.toml"
+selection = "random"
+
+[limits]
+type = "nodes"
+nodes = 50000
+
+[sprt]
+elo0 = 0
+elo1 = 50
+alpha = 0.05
+beta = 0.05
+
+[[engines]]
+name = "New"
+type = "uci"
+command = "engines/rinchess-new"
+options = { Hash = 16 }
+
+[[engines]]
+name = "Old"
+type = "uci"
+command = "engines/rinchess-old"
+options = { Hash = 16 }

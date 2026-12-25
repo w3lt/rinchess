@@ -1,0 +1,36 @@
+# Experiment A: what is the handcrafted evaluation worth compared with counting
+# material? Both engines use the same search and the same budget.
+
+schema_version = 1
+name = "classical-vs-material"
+description = "Full search with the classical evaluation against the same search with material only."
+seed = 42
+
+[tournament]
+format = "match"
+pairs = 40
+concurrency = 4
+max_plies = 400
+draw_policy = "auto-claim"
+
+[openings]
+path = "../openings/default.toml"
+selection = "random"
+
+[limits]
+type = "nodes"
+nodes = 20000
+
+[[engines]]
+name = "Classical"
+type = "native"
+preset = "full"
+evaluator = "classical"
+hash_mib = 16
+
+[[engines]]
+name = "Material"
+type = "native"
+preset = "full"
+evaluator = "material"
+hash_mib = 16

@@ -1,0 +1,37 @@
+# RinChess against RinChess, both as UCI processes, on a clock.
+#
+# This is how any two UCI engines are compared under game conditions. Timed
+# games depend on the machine and cannot be reproduced exactly.
+#
+# Needs target/release/rinchess: cargo build --workspace --release
+
+schema_version = 1
+name = "rinchess-uci"
+description = "Classical against material evaluation, as external processes on a clock."
+seed = 1
+
+[tournament]
+format = "match"
+pairs = 10
+concurrency = 1
+
+[openings]
+path = "../openings/default.toml"
+selection = "random"
+
+[limits]
+type = "clock"
+initial_time_ms = 2000
+increment_ms = 20
+
+[[engines]]
+name = "Classical"
+type = "uci"
+command = "../../target/release/rinchess"
+options = { Hash = 16, Evaluator = "classical" }
+
+[[engines]]
+name = "Material"
+type = "uci"
+command = "../../target/release/rinchess"
+options = { Hash = 16, Evaluator = "material" }

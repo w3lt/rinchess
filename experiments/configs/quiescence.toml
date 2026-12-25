@@ -1,0 +1,30 @@
+# Experiment B: what is quiescence search worth? The first engine evaluates
+# leaves statically. Node budgets are equal, so it searches deeper.
+
+schema_version = 1
+name = "quiescence"
+description = "Full search with quiescence search against the same search without it."
+seed = 43
+
+[tournament]
+format = "match"
+pairs = 40
+concurrency = 4
+max_plies = 400
+
+[openings]
+path = "../openings/default.toml"
+selection = "random"
+
+[limits]
+type = "nodes"
+nodes = 20000
+
+[[engines]]
+name = "With-Quiescence"
+type = "native"
+
+[[engines]]
+name = "Without-Quiescence"
+type = "native"
+search = { quiescence = false }
