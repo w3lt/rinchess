@@ -23,6 +23,9 @@ from the approach and not from the rules implementation.
 - **Phase II, classical search**, is complete: a configurable alpha-beta search,
   handcrafted evaluation, a UCI engine that plays in ordinary chess GUIs, and
   reproducible benchmarks.
+- **Phase III, tournaments and experiments**, is complete: RinChess Arena plays
+  reproducible, resumable tournaments between native and UCI engines and evaluates
+  them with confidence intervals and sequential tests.
 
 There is no learning yet, and no parallel search, opening book, or endgame
 tablebase.
@@ -34,19 +37,28 @@ rinchess/
 ├── Cargo.toml                  workspace manifest
 ├── crates/
 │   ├── rinchess-core/          the chess environment
+│   ├── rinchess-arena/         the tournament runner `rinchess-arena`
 │   ├── rinchess-search/        search, evaluation, and the benchmark runner
 │   └── rinchess-uci/           the UCI executable `rinchess`
-└── benchmarks/
-    ├── README.md               method and interpretation
-    ├── positions/              versioned research positions
-    └── results/                ablation study
+├── benchmarks/
+│   ├── README.md               method and interpretation
+│   ├── positions/              versioned research positions
+│   └── results/                ablation study
+└── experiments/
+    ├── README.md               how to run and interpret experiments
+    ├── VALIDATION.md           what the first experiments showed
+    ├── configs/, examples/     complete experiments
+    └── openings/               opening suites
 ```
 
-`rinchess-uci` depends on `rinchess-search`, and both on `rinchess-core`. The
-design is explained in
-[crates/rinchess-core/ARCHITECTURE.md](crates/rinchess-core/ARCHITECTURE.md) and
-[crates/rinchess-search/ARCHITECTURE.md](crates/rinchess-search/ARCHITECTURE.md),
-which also covers the algorithms and their correctness.
+`rinchess-uci` and `rinchess-arena` depend on `rinchess-search`, and all of them on
+`rinchess-core`. The design is explained in one document per crate:
+
+- [crates/rinchess-core/ARCHITECTURE.md](crates/rinchess-core/ARCHITECTURE.md),
+- [crates/rinchess-search/ARCHITECTURE.md](crates/rinchess-search/ARCHITECTURE.md),
+  with the algorithms and their correctness,
+- [crates/rinchess-arena/ARCHITECTURE.md](crates/rinchess-arena/ARCHITECTURE.md),
+  with the tournament rules and the statistics.
 
 ## Playing against RinChess
 
@@ -85,6 +97,19 @@ UCI cannot express draw claims. If a draw can be claimed and nothing better is
 available, the engine says so in an `info string` and still sends a move; most
 GUIs then declare the draw by themselves. Pondering, MultiPV, `go searchmoves`,
 and `go mate` are not supported, and using them is reported.
+
+## Running experiments
+
+RinChess Arena compares engines in tournaments:
+
+```sh
+target/release/rinchess-arena run experiments/configs/classical-vs-material.toml
+```
+
+It plays each opening with both colors, records every game, survives
+interruptions, and reports relative Elo differences with confidence intervals.
+Any UCI engine can take part. With node or depth budgets the games are exactly
+reproducible. See [experiments/README.md](experiments/README.md).
 
 ## Using the core as a library
 
@@ -136,8 +161,10 @@ The search crate's API is shown in its
 
 ## Build and test
 
-Stable Rust with edition 2024 is required. No crate has external runtime
-dependencies.
+Stable Rust with edition 2024 is required. The engine and its libraries have no
+external runtime dependencies. The arena uses a few common crates, for file
+formats, checksums, and process control, and needs a Unix system. Once built,
+nothing accesses the network.
 
 ```sh
 cargo build --workspace --release
@@ -149,7 +176,8 @@ The default suite takes seconds. It includes perft up to 20 million nodes per
 count, property-based tests, and a differential comparison of more than 80,000
 positions with the independent [`shakmaty`](https://crates.io/crates/shakmaty)
 library. The search is compared with an independent reference implementation, and
-the UCI executable is tested as a subprocess. All random tests use fixed seeds.
+the UCI executable is tested as a subprocess. The arena is tested with engines that
+misbehave in many ways, and its PGN with an independent parser. All random tests use fixed seeds.
 
 The extended tests need release mode and take well under a minute on a recent
 four-core machine:
@@ -193,6 +221,7 @@ Microbenchmarks use Criterion:
 
 ```sh
 cargo bench -p rinchess-search
+cargo bench -p rinchess-arena               # what tournaments cost besides thinking
 cargo bench -p rinchess-core              # everything, about a minute
 cargo bench -p rinchess-core -- perft     # only names containing "perft"
 ```
@@ -213,11 +242,14 @@ otherwise idle machine.
   does not record earlier positions.
 - Only standard chess is supported, without Chess960 castling.
 - The search is single-threaded and has no selective pruning. Its limitations are
-  listed in its architecture document. Playing strength has not been measured.
-- SAN, PGN, clocks, resignation, and draw offers are not implemented.
+  listed in its architecture document. Playing strength has only been measured
+  between variants of RinChess, not against other engines or on a rating scale.
+- PGN and SAN can be written but not read. Draw offers are not implemented.
 
 ## Licensing note
 
-The differential tests link `shakmaty`, which is licensed under
-GPL-3.0-or-later. It is only a development dependency and is not part of the
-library or anything depending on it.
+The differential tests link `shakmaty` and `pgn-reader`, which are licensed under
+GPL-3.0-or-later. They are only development dependencies and not part of the
+libraries or executables. The arena's runtime dependencies have permissive
+licenses. External engines run as separate programs and are neither included nor
+downloaded.
