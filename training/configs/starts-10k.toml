@@ -1,0 +1,45 @@
+# The validation dataset: 1,500 standard, 2,500 synthetic, 2,000 random, and 4,000
+# classical starts. The weights apply to the starts of episodes, not to
+# transitions in a replay buffer.
+#
+#   rinchess-datagen generate training/configs/starts-10k.toml --output <directory>
+
+schema_version = 1
+name = "starts-10k"
+seed = 20261225
+starts = 10000
+# Reserved for evaluating agents. Training openings are compared with them.
+evaluation_suites = ["../../experiments/openings/default.toml"]
+
+[mixture]
+standard = 0.15
+synthetic = 0.25
+random = 0.20
+classical = 0.40
+
+[split]
+train = 0.90
+validation = 0.05
+test = 0.05
+
+[synthetic]
+endgames = ["KQK", "KRK", "KPK", "KBNK", "KRKP", "KRPKR"]
+max_attempts = 1000
+
+[random]
+max_plies = 160
+starts_per_game = 2
+
+[classical]
+openings = "openings.toml"
+openings_per_family = 2
+min_random_plies = 2
+max_random_plies = 5
+max_plies = 300
+starts_per_game = 5
+engines = [
+    { evaluator = "classical", nodes = 500 },
+    { evaluator = "classical", nodes = 2000 },
+    { evaluator = "material", nodes = 500 },
+    { evaluator = "material", nodes = 2000 },
+]

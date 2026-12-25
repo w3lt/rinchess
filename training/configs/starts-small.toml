@@ -1,0 +1,41 @@
+# A small dataset for tests and for trying things out. It takes a few seconds.
+
+schema_version = 1
+name = "starts-small"
+seed = 20261225
+starts = 400
+# Reserved for evaluating agents. Training openings are compared with them.
+evaluation_suites = ["../../experiments/openings/default.toml"]
+
+[mixture]
+standard = 0.15
+synthetic = 0.25
+random = 0.20
+classical = 0.40
+
+[split]
+train = 0.90
+validation = 0.05
+test = 0.05
+
+[synthetic]
+endgames = ["KQK", "KRK", "KPK", "KBNK", "KRKP", "KRPKR"]
+max_attempts = 1000
+
+[random]
+max_plies = 160
+starts_per_game = 2
+
+[classical]
+openings = "openings.toml"
+openings_per_family = 1
+min_random_plies = 2
+max_random_plies = 5
+max_plies = 300
+starts_per_game = 5
+engines = [
+    { evaluator = "classical", nodes = 50 },
+    { evaluator = "classical", nodes = 100 },
+    { evaluator = "material", nodes = 50 },
+    { evaluator = "material", nodes = 100 },
+]

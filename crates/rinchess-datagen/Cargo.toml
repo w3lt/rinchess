@@ -1,0 +1,28 @@
+[package]
+name = "rinchess-datagen"
+description = "Generates reproducible starting positions for reinforcement learning."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rayon = "1.12.0"
+# Classical games are played and stored by the arena.
+rinchess-arena = { path = "../rinchess-arena" }
+rinchess-core = { path = "../rinchess-core" }
+rinchess-rl = { path = "../rinchess-rl" }
+rinchess-search = { path = "../rinchess-search" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = { version = "1.2.3", features = ["preserve_order"] }
+
+[lib]
+bench = false
+
+[[bin]]
+name = "rinchess-datagen"
+path = "src/main.rs"
+bench = false

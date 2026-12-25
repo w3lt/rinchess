@@ -3,6 +3,9 @@ resolver = "3"
 members = [
     "crates/rinchess-arena",
     "crates/rinchess-core",
+    "crates/rinchess-datagen",
+    "crates/rinchess-python",
+    "crates/rinchess-rl",
     "crates/rinchess-search",
     "crates/rinchess-uci",
 ]
