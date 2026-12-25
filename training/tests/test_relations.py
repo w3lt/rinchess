@@ -1,5 +1,11 @@
 """Features of pairs of squares."""
 
+import os
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 from rinchess_rl import (
@@ -104,6 +110,42 @@ def test_threads_and_views_do_not_matter() -> None:
         assert found.between is not None
         np.testing.assert_array_equal(found.attacks, expected.attacks)
         np.testing.assert_array_equal(found.between, expected.between)
+
+
+def count_threads() -> int:
+    """Return the number of threads of this process, including native ones."""
+    if sys.platform == "linux":
+        return len(os.listdir("/proc/self/task"))
+    command = ["/bin/ps", "-M", "-p", str(os.getpid())]
+    return len(subprocess.run(command, capture_output=True, check=True).stdout.splitlines()) - 1
+
+
+@pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="cannot count threads")
+def test_few_threads_remain_after_many_worker_counts() -> None:
+    board = VectorChessEnv(64).reset().pieces
+    before = count_threads()
+    for workers in range(1, 31):
+        pair_features(board, workers=workers)
+    # All pools together would have 465 threads. Those of old pools end on their own.
+    deadline = time.monotonic() + 10
+    while (added := count_threads() - before) > 4 * 30 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert added <= 4 * 30
+
+
+def test_worker_counts_can_change_during_calls() -> None:
+    env = VectorChessEnv(100)
+    observation = env.reset()
+    for _ in range(20):
+        observation = env.step(env.random_actions(0), observation.generation).observation
+    expected = pair_features(observation.pieces, workers=1)
+    with ThreadPoolExecutor(6) as executor:
+        counts = [1 + index % 9 for index in range(300)]
+        for found in executor.map(
+            lambda workers: pair_features(observation.pieces, workers=workers), counts
+        ):
+            np.testing.assert_array_equal(found.attacks, expected.attacks)
+            np.testing.assert_array_equal(found.between, expected.between)
 
 
 def test_invalid_boards_are_rejected() -> None:

@@ -15,7 +15,6 @@ use rinchess_rl::encode::{CONTEXT_FIELDS, CONTEXT_SIZE, CONTRACT_VERSION, NO_SQU
 use rinchess_rl::episode::{DrawPolicy, EndReason, EpisodeRules, EpisodeStart, Status};
 use rinchess_rl::relations::{self, GEOMETRY_FIELDS, NOT_ALIGNED};
 use rinchess_rl::vector::{self, NO_ACTION, ObservationBatch, StepBatch, VectorConfig};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -468,21 +467,31 @@ fn geometry(py: Python<'_>) -> PyResult<Bound<'_, PyArray3<i8>>> {
     Ok(array.map_err(value_error)?.into_pyarray(py))
 }
 
-type Pools = Mutex<HashMap<usize, Arc<rayon::ThreadPool>>>;
+/// How many pools are kept for later calls.
+const MAX_POOLS: usize = 4;
 
-/// Returns a pool with a number of threads, which is created once.
+/// Returns a pool with a number of threads. The latest ones are kept, because
+/// starting threads takes as long as the work. A process that tries many numbers
+/// must not collect threads until the system refuses more. A pool that is
+/// dropped here still finishes the calls that use it.
 fn pool(workers: usize) -> PyResult<Arc<rayon::ThreadPool>> {
-    static POOLS: std::sync::LazyLock<Pools> = std::sync::LazyLock::new(Pools::default);
+    /// Latest first.
+    static POOLS: Mutex<Vec<Arc<rayon::ThreadPool>>> = Mutex::new(Vec::new());
     if !(1..=256).contains(&workers) {
         return Err(value_error("workers must be between 1 and 256"));
     }
     let mut pools = POOLS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(pool) = pools.get(&workers) {
-        return Ok(Arc::clone(pool));
-    }
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build();
-    let pool = Arc::new(pool.map_err(value_error)?);
-    pools.insert(workers, Arc::clone(&pool));
+    let known = pools
+        .iter()
+        .position(|pool| pool.current_num_threads() == workers);
+    let pool = if let Some(index) = known {
+        pools.remove(index)
+    } else {
+        pools.truncate(MAX_POOLS - 1);
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build();
+        Arc::new(pool.map_err(value_error)?)
+    };
+    pools.insert(0, Arc::clone(&pool));
     Ok(pool)
 }
 

@@ -74,6 +74,7 @@ late action for an earlier episode is an error instead of a wrong move. A call t
 Returned arrays belong to the caller. Later calls never change them. Other Python threads
 run during the native work, but one environment must not be used by two threads at once.
 `workers` limits the native threads, by default to 4, and does not influence results.
+`pair_features` keeps the threads of the last four values of `workers` for later calls.
 
 ## Who sees what
 
