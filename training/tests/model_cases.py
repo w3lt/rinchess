@@ -1,17 +1,29 @@
 """Observations for the tests of the networks."""
 
 from dataclasses import fields
+from typing import Any
 
 import numpy as np
 from rinchess_rl import Observation, Start, VectorChessEnv
+
+SQUARE: dict[str, Any] = {
+    "backbone": "square",
+    "decoder": "direct",
+    "dynamic_edges": False,
+    "edge_nodes": False,
+    "edge_composition": False,
+    "edge_feedback": False,
+    "gated_influence": False,
+}
+"""Options of the baseline without pieces."""
 
 KNIGHTS = "g1f3 g8f6 f3g1 f6g8"
 CASTLING = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
 EN_PASSANT = "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2"
 PROMOTION = "7k/P7/8/8/8/8/8/K7 w - - 0 1"
 ENDGAME = "8/8/4k3/8/8/3QK3/8/8 b - - 0 1"
-MANY_MOVES = "R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 0 1"
-"""A legal position with 218 moves, the largest known number."""
+MANY_MOVES = "R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 99 90"
+"""A position with 218 moves, almost all of which can be declared to claim a draw."""
 
 
 def ordinary(history: int = 8, moves: int = 9) -> tuple[VectorChessEnv, Observation]:

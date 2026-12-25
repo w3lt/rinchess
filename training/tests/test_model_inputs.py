@@ -10,7 +10,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from model_cases import EN_PASSANT, change, ordinary, with_empty_rows  # noqa: E402
+from model_cases import EN_PASSANT, SQUARE, change, ordinary, with_empty_rows  # noqa: E402
 from rinchess_rl import (  # noqa: E402
     CONTEXT_FIELDS,
     MODEL_INPUTS,
@@ -33,15 +33,6 @@ from rinchess_rl.model.layers import initialize  # noqa: E402
 from rinchess_rl.tensors import pair_channels  # noqa: E402
 
 TINY = preset("tiny")
-SQUARE = {
-    "backbone": "square",
-    "decoder": "direct",
-    "dynamic_edges": False,
-    "edge_nodes": False,
-    "edge_composition": False,
-    "edge_feedback": False,
-    "gated_influence": False,
-}
 
 
 def created(module: Any, config: ModelConfig = TINY) -> Any:

@@ -1,0 +1,111 @@
+"""The blocks that relate squares, pieces, pairs of pieces, and global tokens."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+import torch
+from torch import Tensor, nn
+
+from rinchess_rl.model.config import ModelConfig
+from rinchess_rl.model.inputs import ModelInputs
+from rinchess_rl.model.layers import CrossAttention, FeedForward, Read, ResidualLinear
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Streams:
+    """The state between two blocks."""
+
+    board: Tensor
+    """``[B, 64, S]``: what is known about each square from the start. Never updated."""
+    squares: Tensor
+    """``[B, 64, S]``: what the blocks added to ``board``."""
+    globals: Tensor
+    """``[B, K, D]``."""
+
+    @property
+    def space(self) -> Tensor:
+        """The complete state of the squares, ``[B, 64, S]``."""
+        return self.board + self.squares
+
+
+class GlobalUpdate(nn.Module):
+    """The global tokens read every stream, then each other."""
+
+    def __init__(self, config: ModelConfig, sources: Mapping[str, tuple[int, int]]) -> None:
+        """Create one attention for each source, given its width and the width of all heads.
+
+        Every source has its own softmax, so many pairs cannot outweigh few pieces.
+        """
+        super().__init__()
+        width, heads, depth = config.width, config.heads, config.blocks
+        self.norm = nn.LayerNorm(width)
+        self.reads = nn.ModuleDict(
+            {name: Read(width, source, inner, heads) for name, (source, inner) in sources.items()}
+        )
+        self.fuse = ResidualLinear(sum(inner for _, inner in sources.values()), width, depth)
+        self.exchange = CrossAttention(width, width, width, heads, depth)
+        self.feed = FeedForward(width, config.expansion, depth)
+
+    def forward(
+        self, tokens: Tensor, sources: Mapping[str, tuple[Tensor, Tensor | None]]
+    ) -> Tensor:
+        """Return the new global tokens. ``sources`` contains tokens and their masks."""
+        query = self.norm(tokens)
+        found = [read(query, *sources[name]) for name, read in self.reads.items()]
+        tokens = tokens + self.fuse(torch.cat(found, dim=-1))
+        tokens = tokens + self.exchange(tokens, tokens, None)
+        result: Tensor = tokens + self.feed(tokens)
+        return result
+
+
+class SquareBlock(nn.Module):
+    """A block of the baseline: attention between all squares, occupied or not."""
+
+    def __init__(self, config: ModelConfig) -> None:
+        """Create the layers."""
+        super().__init__()
+        width, heads, depth = config.square_width, config.heads, config.blocks
+        self.attention = CrossAttention(width, width, width, heads, depth)
+        # Both directions of a pair, as for pieces. A constant would change nothing.
+        self.bias = PairBias(config.relation_channels, heads) if config.explicit_bias else None
+        self.feed = FeedForward(width, config.expansion, depth)
+        self.read = GlobalUpdate(config, {"squares": (width, config.width)})
+        self.feedback = (
+            CrossAttention(width, config.width, width, heads, depth)
+            if config.global_feedback
+            else None
+        )
+
+    def forward(self, streams: Streams, inputs: ModelInputs) -> Streams:
+        """Return the state after this block."""
+        board, squares = streams.board, streams.squares
+        bias = None
+        if self.bias is not None:
+            assert inputs.square_to_square is not None
+            bias = self.bias(inputs.square_to_square)
+        space = board + squares
+        squares = squares + self.attention(space, space, None, bias)
+        squares = squares + self.feed(board + squares)
+        tokens = self.read(streams.globals, {"squares": (board + squares, None)})
+        if self.feedback is not None:
+            squares = squares + self.feedback(board + squares, tokens, None)
+        return Streams(board, squares, tokens)
+
+
+class PairBias(nn.Module):
+    """Logits for attention between tokens of one kind from features of ordered pairs.
+
+    If ``i`` reads ``j``, both the features of ``i -> j`` and of ``j -> i`` count. For
+    attacks this tells an attacker from its target.
+    """
+
+    def __init__(self, channels: int, heads: int) -> None:
+        """Create one projection for both directions."""
+        super().__init__()
+        self.project = nn.Linear(channels, 2 * heads, bias=False)
+
+    def forward(self, pairs: Tensor) -> Tensor:
+        """Turn ``[B, N, N, C]`` into ``[B, heads, N, N]``, the reader first."""
+        forward, backward = self.project(pairs).permute(0, 3, 1, 2).chunk(2, dim=1)
+        found: Tensor = forward + backward.transpose(2, 3)
+        return found
