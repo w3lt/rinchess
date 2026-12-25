@@ -550,6 +550,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rinchess-datagen"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "rinchess-arena",
+ "rinchess-core",
+ "rinchess-rl",
+ "rinchess-search",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "rinchess-rl"
 version = "0.1.0"
 dependencies = [

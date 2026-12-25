@@ -1,0 +1,176 @@
+# Opening families for training games.
+#
+# These are first moves of well-known openings, written down for this project.
+# They differ from the openings in experiments/openings/default.toml, which are
+# reserved for evaluating agents. The generator checks this.
+#
+# A family contains everything that begins with its moves. The generator adds
+# random moves and lets engines play on. The split is decided here, before any
+# game is played: 36 families are for training, 2 for validation, and 2 for the
+# final test.
+
+schema_version = 1
+
+[[family]]
+id = "grob"
+moves = "g2g4 d7d5 f1g2 c8g4"
+
+[[family]]
+id = "sokolsky"
+moves = "b2b4 e7e5 c1b2 f8b4"
+
+[[family]]
+id = "van-geet"
+moves = "b1c3 d7d5 e2e4 d5d4"
+
+[[family]]
+id = "saragossa"
+moves = "c2c3 e7e5 d2d4 e5d4"
+
+[[family]]
+id = "mieses"
+moves = "d2d3 d7d5 b1d2 e7e5"
+
+[[family]]
+id = "benko-opening"
+moves = "g2g3 d7d5 f1g2 e7e5"
+
+[[family]]
+id = "anderssen"
+moves = "a2a3 e7e5 c2c4 g8f6"
+
+[[family]]
+id = "ware"
+moves = "a2a4 e7e5"
+
+[[family]]
+id = "clemenz"
+moves = "h2h3 d7d5"
+
+[[family]]
+id = "owen"
+moves = "e2e4 b7b6 d2d4 c8b7"
+
+[[family]]
+id = "st-george"
+moves = "e2e4 a7a6 d2d4 b7b5"
+
+[[family]]
+id = "center-game"
+moves = "e2e4 e7e5 d2d4 e5d4 d1d4 b8c6"
+
+[[family]]
+id = "danish-gambit"
+moves = "e2e4 e7e5 d2d4 e5d4 c2c3 d4c3"
+
+[[family]]
+id = "ponziani"
+moves = "e2e4 e7e5 g1f3 b8c6 c2c3 d7d5"
+
+[[family]]
+id = "latvian-gambit"
+moves = "e2e4 e7e5 g1f3 f7f5"
+
+[[family]]
+id = "elephant-gambit"
+moves = "e2e4 e7e5 g1f3 d7d5"
+
+[[family]]
+id = "kings-gambit-declined"
+moves = "e2e4 e7e5 f2f4 f8c5"
+
+[[family]]
+id = "falkbeer"
+moves = "e2e4 e7e5 f2f4 d7d5"
+
+[[family]]
+id = "sicilian-wing-gambit"
+moves = "e2e4 c7c5 b2b4 c5b4"
+
+[[family]]
+id = "sicilian-grand-prix"
+moves = "e2e4 c7c5 f2f4 b8c6"
+
+[[family]]
+id = "sicilian-nimzowitsch"
+moves = "e2e4 c7c5 g1f3 g8f6"
+
+[[family]]
+id = "sicilian-okelly"
+moves = "e2e4 c7c5 g1f3 a7a6"
+
+[[family]]
+id = "sicilian-kan"
+moves = "e2e4 c7c5 g1f3 e7e6 d2d4 c5d4 f3d4 a7a6"
+
+[[family]]
+id = "caro-kann-fantasy"
+moves = "e2e4 c7c6 d2d4 d7d5 f2f3"
+
+[[family]]
+id = "caro-kann-two-knights"
+moves = "e2e4 c7c6 b1c3 d7d5 g1f3"
+
+[[family]]
+id = "caro-kann-panov"
+moves = "e2e4 c7c6 d2d4 d7d5 e4d5 c6d5 c2c4"
+
+[[family]]
+id = "french-rubinstein"
+moves = "e2e4 e7e6 d2d4 d7d5 b1c3 d5e4"
+
+[[family]]
+id = "french-kings-indian-attack"
+moves = "e2e4 e7e6 d2d3"
+
+[[family]]
+id = "modern-defense"
+moves = "e2e4 g7g6 d2d4 f8g7"
+
+[[family]]
+id = "scandinavian-modern"
+moves = "e2e4 d7d5 e4d5 g8f6"
+
+[[family]]
+id = "alekhine-four-pawns"
+moves = "e2e4 g8f6 e4e5 f6d5 c2c4 d5b6"
+
+[[family]]
+id = "veresov"
+moves = "d2d4 d7d5 b1c3 g8f6 c1g5"
+
+[[family]]
+id = "blackmar-diemer"
+moves = "d2d4 d7d5 e2e4 d5e4"
+
+[[family]]
+id = "albin-countergambit"
+moves = "d2d4 d7d5 c2c4 e7e5"
+
+[[family]]
+id = "leningrad-dutch"
+moves = "d2d4 f7f5 g2g3 g8f6 f1g2 g7g6"
+
+[[family]]
+id = "black-knights-tango"
+moves = "d2d4 g8f6 c2c4 b8c6"
+
+[[family]]
+id = "nimzowitsch-defense"
+moves = "e2e4 b8c6 d2d4 d7d5"
+split = "validation"
+
+[[family]]
+id = "trompowsky"
+moves = "d2d4 g8f6 c1g5"
+split = "validation"
+
+[[family]]
+id = "bishops-opening"
+moves = "e2e4 e7e5 f1c4 g8f6 d2d3 c7c6"
+split = "test"
+
+[[family]]
+id = "chigorin"
+moves = "d2d4 d7d5 c2c4 b8c6"
+split = "test"
