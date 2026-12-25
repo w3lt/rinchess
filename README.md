@@ -27,8 +27,12 @@ from the approach and not from the rules implementation.
   reproducible, resumable tournaments between native and UCI engines and evaluates
   them with confidence intervals and sequential tests.
 
-There is no learning yet, and no parallel search, opening book, or endgame
-tablebase.
+- **Phase IV-A, the learning environment**, is complete: batched episodes with exact
+  rewards and endings, a versioned tensor contract, reproducible starting positions,
+  and a Python package for NumPy and PyTorch.
+
+There is no model and no training yet, and no parallel search, opening book, or
+endgame tablebase.
 
 ## Workspace
 
@@ -38,12 +42,16 @@ rinchess/
 ├── crates/
 │   ├── rinchess-core/          the chess environment
 │   ├── rinchess-arena/         the tournament runner `rinchess-arena`
+│   ├── rinchess-datagen/       the generator of starting positions for learning
+│   ├── rinchess-python/        Python bindings, empty unless enabled
+│   ├── rinchess-rl/            episodes, tensors, and datasets
 │   ├── rinchess-search/        search, evaluation, and the benchmark runner
 │   └── rinchess-uci/           the UCI executable `rinchess`
 ├── benchmarks/
 │   ├── README.md               method and interpretation
 │   ├── positions/              versioned research positions
 │   └── results/                ablation study
+├── training/                   the Python package `rinchess_rl`, configurations, examples
 └── experiments/
     ├── README.md               how to run and interpret experiments
     ├── VALIDATION.md           what the first experiments showed
@@ -52,13 +60,16 @@ rinchess/
 ```
 
 `rinchess-uci` and `rinchess-arena` depend on `rinchess-search`, and all of them on
-`rinchess-core`. The design is explained in one document per crate:
+`rinchess-core`. `rinchess-rl` depends only on the core. The design is explained in one
+document per crate:
 
 - [crates/rinchess-core/ARCHITECTURE.md](crates/rinchess-core/ARCHITECTURE.md),
 - [crates/rinchess-search/ARCHITECTURE.md](crates/rinchess-search/ARCHITECTURE.md),
   with the algorithms and their correctness,
 - [crates/rinchess-arena/ARCHITECTURE.md](crates/rinchess-arena/ARCHITECTURE.md),
-  with the tournament rules and the statistics.
+  with the tournament rules and the statistics,
+- [crates/rinchess-rl/ARCHITECTURE.md](crates/rinchess-rl/ARCHITECTURE.md), with the
+  episodes, the tensor contract, and the dataset format.
 
 ## Playing against RinChess
 
@@ -110,6 +121,12 @@ It plays each opening with both colors, records every game, survives
 interruptions, and reports relative Elo differences with confidence intervals.
 Any UCI engine can take part. With node or depth budgets the games are exactly
 reproducible. See [experiments/README.md](experiments/README.md).
+
+## Learning environment
+
+[training/README.md](training/README.md) explains how to build the Python package, play
+batches of games, and generate starting positions. Nothing else in the workspace needs
+Python.
 
 ## Using the core as a library
 
@@ -207,6 +224,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo doc --workspace --no-deps
 ```
 
+`rinchess-python` is empty without its feature `extension`, so none of these commands
+looks for Python. With the feature, an interpreter is needed:
+
+| Command | Python | What it covers |
+|---|---|---|
+| all commands above | not needed | everything except the bindings |
+| `cargo clippy -p rinchess-python --features extension -- -D warnings` | 3.12 or newer | the bindings |
+| `maturin develop --release` in `training/` | 3.12 or 3.13 | builds and installs the bindings |
+
 ## Benchmarks
 
 Comparisons of search configurations are described in
@@ -222,6 +248,7 @@ Microbenchmarks use Criterion:
 ```sh
 cargo bench -p rinchess-search
 cargo bench -p rinchess-arena               # what tournaments cost besides thinking
+cargo bench -p rinchess-rl                  # batched episodes, about a minute
 cargo bench -p rinchess-core              # everything, about a minute
 cargo bench -p rinchess-core -- perft     # only names containing "perft"
 ```
