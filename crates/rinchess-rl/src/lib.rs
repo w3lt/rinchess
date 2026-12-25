@@ -37,6 +37,9 @@
 //! - [`relations`] computes features of pairs of squares.
 //! - [`vector`] runs many episodes at once.
 //! - [`dataset`] stores and samples the starts of episodes.
+//!
+//! `ARCHITECTURE.md` next to this crate contains the tensor and dataset
+//! contracts and explains the design.
 
 pub mod dataset;
 pub mod digest;
@@ -45,3 +48,8 @@ pub mod episode;
 pub mod relations;
 pub mod rng;
 pub mod vector;
+
+/// Compiles and runs the examples in the architecture document.
+#[cfg(doctest)]
+#[doc = include_str!("../ARCHITECTURE.md")]
+struct ArchitectureExamples;
