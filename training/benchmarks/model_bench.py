@@ -143,12 +143,35 @@ def child(task: dict[str, Any]) -> None:
     print(json.dumps(result))
 
 
-def run(**task: Any) -> dict[str, Any] | str:
+FAILURES: list[str] = []
+"""What could not be measured, so that the program does not end as if all was well."""
+
+
+def run(
+    device: str,
+    name: str,
+    options: dict[str, Any],
+    kind: str,
+    batch: int,
+    seconds: float,
+    count: bool = False,
+) -> dict[str, Any] | str:
     """Measure in a new process. Returns the last line of the error if it fails."""
+    task = {
+        "device": device,
+        "preset": name,
+        "options": options,
+        "boards": kind,
+        "batch": batch,
+        "seconds": seconds,
+        "count": count,
+    }
     command = [sys.executable, __file__, "--child", json.dumps(task)]
     done = subprocess.run(command, capture_output=True, text=True, check=False)
     if done.returncode:
-        return (done.stderr.strip().splitlines() or [f"exit code {done.returncode}"])[-1][:120]
+        error = (done.stderr.strip().splitlines() or [f"exit code {done.returncode}"])[-1][:120]
+        FAILURES.append(f"{name}, {options}, {kind}, B = {batch}: {error}")
+        return error
     found: dict[str, Any] = json.loads(done.stdout)
     return found
 
@@ -177,7 +200,7 @@ TIMES = [
     "forward + backward, ms",
     "boards/s",
     "peak RSS, MiB",
-    "device memory, MiB",
+    "device snapshot, MiB",
 ]
 
 
@@ -196,9 +219,7 @@ def sizes(device: str, seconds: float, limit: float) -> None:
                 reason = f"skipped, about {estimate / 2**30:.1f} GiB expected"
                 rows.append([*head, reason, *[""] * (len(TIMES) + 2)])
                 continue
-        result = run(
-            device=device, preset=name, options={}, boards=kind, batch=batch, seconds=seconds
-        )
+        result = run(device, name, {}, kind, batch, seconds)
         if isinstance(result, str):
             rows.append([*head, f"failed: {result}", *[""] * (len(TIMES) + 2)])
             continue
@@ -217,15 +238,7 @@ def variants(
     rows = []
     reference: dict[str, Any] | None = None
     for name, changes in options.items():
-        result = run(
-            device=device,
-            preset="small",
-            options=changes,
-            boards="mixed",
-            batch=batch,
-            seconds=seconds,
-            count=True,
-        )
+        result = run(device, "small", changes, "mixed", batch, seconds, count=True)
         if isinstance(result, str):
             rows.append([name, f"failed: {result}", *[""] * (len(TIMES) + 1)])
             continue
@@ -279,6 +292,8 @@ def main() -> None:
             changes[name] = {k: v for k, v in config.to_dict().items() if v != base[k]}
         changes = {name: found for name, found in changes.items() if found or name == "default"}
         variants("Ablations", device, seconds, options.batch, changes)
+    if FAILURES:
+        raise SystemExit("not everything was measured:\n" + "\n".join(FAILURES))
 
 
 def processor() -> str:
