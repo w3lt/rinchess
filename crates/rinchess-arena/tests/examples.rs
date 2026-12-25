@@ -1,6 +1,6 @@
 //! The experiments in this repository are valid.
 
-use rinchess_arena::config::Experiment;
+use rinchess_arena::config::{Experiment, MaxPliesPolicy};
 use rinchess_arena::openings::OpeningSuite;
 use std::fs;
 use std::path::Path;
@@ -34,6 +34,22 @@ fn all_experiments_in_the_repository_are_valid() {
         }
     }
     assert!(count >= 7, "{count}");
+}
+
+#[test]
+fn both_variants_of_experiment_a_differ_only_in_the_policy() {
+    let configs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../experiments/configs");
+    let load = |name: &str| {
+        let text = fs::read_to_string(configs.join(name)).unwrap();
+        Experiment::parse(&text, &configs).unwrap().config
+    };
+    let default = load("classical-vs-material.toml");
+    let mut other = load("classical-vs-material-draw.toml");
+    assert_eq!(default.statistics.max_plies, MaxPliesPolicy::Exclude);
+    assert_eq!(other.statistics.max_plies, MaxPliesPolicy::Draw);
+    other.name.clone_from(&default.name);
+    other.statistics.max_plies = MaxPliesPolicy::Exclude;
+    assert_eq!(other, default);
 }
 
 #[test]

@@ -19,6 +19,9 @@ selection = "random"
 type = "nodes"
 nodes = 5000
 
+[statistics]
+max_plies = "exclude"
+
 [recording]
 analysis = "full"
 

@@ -1,5 +1,12 @@
 //! Tournament statistics.
 //!
+//! # Raw results and inference
+//!
+//! Every completed game appears in the raw results as it ended. The policies of
+//! the configuration decide which games *count*. Estimates, intervals,
+//! pentanomial counts, and the sequential test use only opening pairs in which
+//! both games count, so a single excluded game takes its pair with it.
+//!
 //! # Scores and Elo
 //!
 //! A win is worth one point and a draw half a point. Between two participants,
@@ -87,7 +94,7 @@ pub struct Tally {
     pub draws: u64,
     /// Games lost.
     pub losses: u64,
-    /// Games that were cut off and count as half a point.
+    /// Games that were cut off, whose result is unknown.
     pub cut_offs: u64,
 }
 
@@ -101,17 +108,26 @@ impl Tally {
         }
     }
 
+    fn merge(&mut self, other: Self) {
+        self.wins += other.wins;
+        self.draws += other.draws;
+        self.losses += other.losses;
+        self.cut_offs += other.cut_offs;
+    }
+
     /// Returns the number of games.
     pub const fn games(&self) -> u64 {
         self.wins + self.draws + self.losses + self.cut_offs
     }
 
-    /// Returns twice the number of points.
+    /// Returns twice the number of points, with half a point for each cut-off
+    /// game. Meaningful for games that count, not for raw results.
     pub const fn half_points(&self) -> u64 {
         2 * self.wins + self.draws + self.cut_offs
     }
 
-    /// Returns the points per game, or `None` without games.
+    /// Returns the points per game as in [`Self::half_points`], or `None`
+    /// without games.
     pub fn score(&self) -> Option<f64> {
         (self.games() > 0).then(|| self.half_points() as f64 / (2 * self.games()) as f64)
     }
@@ -228,17 +244,21 @@ pub struct PairingSummary {
     pub engine: String,
     /// The other participant.
     pub opponent: String,
-    /// All counted games.
+    /// The raw results: all completed games, whether they count or not.
     pub tally: Tally,
-    /// The number of complete opening pairs, if openings are paired.
+    /// The games that the estimate is based on: those of all complete pairs, or
+    /// all counted games if openings are not paired.
+    pub inference_tally: Tally,
+    /// The number of opening pairs in which both games count, if openings are
+    /// paired.
     pub complete_pairs: Option<u64>,
-    /// The number of pairs with one counted game only. That game is part of the
-    /// tally but not of the estimate.
+    /// The number of pairs that were begun but do not enter the estimate,
+    /// because a game was excluded or is missing.
     pub incomplete_pairs: Option<u64>,
-    /// How many pairs gave 0, 0.5, 1, 1.5, and 2 points.
+    /// How many complete pairs gave 0, 0.5, 1, 1.5, and 2 points.
     pub pentanomial: Option<Pentanomial>,
-    /// The estimate from all complete pairs, or from all games if openings are
-    /// not paired.
+    /// The estimate from all complete pairs, or from all counted games if
+    /// openings are not paired.
     pub estimate: Option<Estimate>,
 }
 
@@ -247,15 +267,15 @@ pub struct PairingSummary {
 pub struct ParticipantSummary {
     /// The participant's name.
     pub name: String,
-    /// All counted games.
+    /// The raw results: all completed games, whether they count or not.
     pub tally: Tally,
-    /// Points per game.
+    /// Points per counted game.
     pub score: Option<f64>,
-    /// Counted games with White.
+    /// The raw results with White.
     pub as_white: Tally,
-    /// Counted games with Black.
+    /// The raw results with Black.
     pub as_black: Tally,
-    /// All completed games, whether they are counted or not.
+    /// The number of completed games.
     pub completed_games: u64,
     /// The average time per decision in milliseconds.
     pub average_move_time_ms: Option<f64>,
@@ -286,13 +306,13 @@ pub struct Summary {
     pub scheduled_games: usize,
     /// Games with a record.
     pub completed_games: u64,
-    /// Completed games that the statistics leave out.
+    /// Completed games that do not count.
     pub excluded_games: u64,
-    /// Counted games won by White.
+    /// Completed games won by White, counted or not.
     pub white_wins: u64,
-    /// Counted games won by Black.
+    /// Completed games won by Black, counted or not.
     pub black_wins: u64,
-    /// Counted games drawn under the rules of chess.
+    /// Completed games drawn under the rules of chess.
     pub draws: u64,
     /// Games that were cut off, counted or not.
     pub cut_offs: u64,
@@ -314,13 +334,28 @@ pub struct Summary {
 
 /// The part of a completed game that is kept in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Scored {
-    /// Half points of White.
-    Points {
-        white: u8,
-        is_cut_off: bool,
-    },
-    Excluded,
+struct Scored {
+    /// Half points of White, one if the game was cut off.
+    white: u8,
+    is_cut_off: bool,
+    /// Whether the policies let the game count.
+    is_counted: bool,
+}
+
+/// All completed games of one side, and those that count.
+#[derive(Clone, Copy, Debug, Default)]
+struct Tallies {
+    raw: Tally,
+    counted: Tally,
+}
+
+impl Tallies {
+    fn add(&mut self, half_points: u8, game: Scored) {
+        self.raw.add(half_points, game.is_cut_off);
+        if game.is_counted {
+            self.counted.add(half_points, game.is_cut_off);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -373,17 +408,14 @@ impl Collector {
             EndClass::EngineFailure => policy.engine_failures == Inclusion::Include,
             EndClass::CutOff => policy.max_plies == MaxPliesPolicy::Draw,
         };
-        self.games[index] = Some(if is_counted {
-            Scored::Points {
-                white: match record.result {
-                    GameResult::WhiteWins => 2,
-                    GameResult::BlackWins => 0,
-                    GameResult::Draw | GameResult::Unfinished => 1,
-                },
-                is_cut_off: record.reason.class() == EndClass::CutOff,
-            }
-        } else {
-            Scored::Excluded
+        self.games[index] = Some(Scored {
+            white: match record.result {
+                GameResult::WhiteWins => 2,
+                GameResult::BlackWins => 0,
+                GameResult::Draw | GameResult::Unfinished => 1,
+            },
+            is_cut_off: record.reason.class() == EndClass::CutOff,
+            is_counted,
         });
         *self.reasons.entry(record.reason).or_default() += 1;
         self.plies += u64::from(record.plies);
@@ -442,23 +474,23 @@ impl Collector {
         self.games.iter().flatten().count()
     }
 
-    /// Returns the current result of the first pairing from the point of view
-    /// of its first engine, or from that of White in self-play.
-    pub fn headline(&self, schedule: &Schedule) -> Tally {
+    /// Returns the current raw results of the first engine, or of White in
+    /// self-play, and the points per counted game.
+    pub fn headline(&self, schedule: &Schedule) -> (Tally, Option<f64>) {
         let is_self_play = pairings(&self.config).iter().any(|(a, b)| a == b);
         let engine = &schedule.games[0].white;
-        let mut tally = Tally::default();
+        let mut tallies = Tallies::default();
         for (game, scored) in schedule.games.iter().zip(&self.games) {
-            let Some(Scored::Points { white, is_cut_off }) = *scored else {
+            let Some(scored) = *scored else {
                 continue;
             };
             if is_self_play || game.white == *engine {
-                tally.add(white, is_cut_off);
+                tallies.add(scored.white, scored);
             } else if game.black == *engine {
-                tally.add(2 - white, is_cut_off);
+                tallies.add(2 - scored.white, scored);
             }
         }
-        tally
+        (tallies.raw, tallies.counted.score())
     }
 
     /// Computes all statistics.
@@ -466,13 +498,8 @@ impl Collector {
         let mut white = Tally::default();
         let mut excluded_games = 0;
         for scored in self.games.iter().flatten() {
-            match *scored {
-                Scored::Points {
-                    white: points,
-                    is_cut_off,
-                } => white.add(points, is_cut_off),
-                Scored::Excluded => excluded_games += 1,
-            }
+            white.add(scored.white, scored.is_cut_off);
+            excluded_games += u64::from(!scored.is_counted);
         }
         let count = |class: EndClass| {
             self.reasons
@@ -513,23 +540,20 @@ impl Collector {
     fn participant(&self, schedule: &Schedule, engine: usize) -> ParticipantSummary {
         let name = self.config.engines[engine].name();
         let (mut as_white, mut as_black) = (Tally::default(), Tally::default());
+        let mut all = Tallies::default();
         for (game, scored) in schedule.games.iter().zip(&self.games) {
-            let Some(Scored::Points { white, is_cut_off }) = *scored else {
+            let Some(scored) = *scored else {
                 continue;
             };
             if game.white == name {
-                as_white.add(white, is_cut_off);
+                as_white.add(scored.white, scored.is_cut_off);
+                all.add(scored.white, scored);
             }
             if game.black == name {
-                as_black.add(2 - white, is_cut_off);
+                as_black.add(2 - scored.white, scored.is_cut_off);
+                all.add(2 - scored.white, scored);
             }
         }
-        let tally = Tally {
-            wins: as_white.wins + as_black.wins,
-            draws: as_white.draws + as_black.draws,
-            losses: as_white.losses + as_black.losses,
-            cut_offs: as_white.cut_offs + as_black.cut_offs,
-        };
         let counters = &self.counters[engine];
         let totals = &counters.totals;
         let failed = |reasons: &[EndReason]| -> u64 {
@@ -543,8 +567,8 @@ impl Collector {
         let hangs = failed(&[EndReason::SearchTimeout, EndReason::Unresponsive]);
         ParticipantSummary {
             name: name.to_owned(),
-            tally,
-            score: tally.score(),
+            tally: all.raw,
+            score: all.counted.score(),
             as_white,
             as_black,
             completed_games: counters.completed,
@@ -566,10 +590,10 @@ impl Collector {
         let engine = self.config.engines[first].name();
         let opponent = self.config.engines[second].name();
         let is_paired = self.config.is_paired();
-        let mut tally = Tally::default();
+        let (mut raw, mut inference) = (Tally::default(), Tally::default());
         let mut pentanomial = [0; 5];
         let mut incomplete = 0;
-        // The counted games of each unit that enters the estimate.
+        // The games of each unit that enters the estimate.
         let mut units: Vec<(&str, Cluster)> = Vec::new();
         for unit in &self.units {
             let game = &schedule.games[unit.start];
@@ -578,25 +602,30 @@ impl Collector {
                 continue;
             }
             let mut cluster = Cluster::default();
+            let mut tallies = Tallies::default();
             for index in unit.clone() {
-                let Some(Scored::Points { white, is_cut_off }) = self.games[index] else {
+                let Some(scored) = self.games[index] else {
                     continue;
                 };
                 let points = if schedule.games[index].white == engine {
-                    white
+                    scored.white
                 } else {
-                    2 - white
+                    2 - scored.white
                 };
-                tally.add(points, is_cut_off);
-                cluster.half_points += u32::from(points);
-                cluster.games += 1;
+                tallies.add(points, scored);
+                if scored.is_counted {
+                    cluster.half_points += u32::from(points);
+                    cluster.games += 1;
+                }
             }
+            raw.merge(tallies.raw);
             if cluster.games as usize == unit.len() {
                 if is_paired {
                     pentanomial[cluster.half_points as usize] += 1;
                 }
+                inference.merge(tallies.counted);
                 units.push((&game.opening_id, cluster));
-            } else if cluster.games > 0 {
+            } else if tallies.raw.games() > 0 {
                 incomplete += 1;
             }
         }
@@ -621,7 +650,8 @@ impl Collector {
         PairingSummary {
             engine: engine.to_owned(),
             opponent: opponent.to_owned(),
-            tally,
+            tally: raw,
+            inference_tally: inference,
             complete_pairs: is_paired.then_some(complete),
             incomplete_pairs: is_paired.then_some(incomplete),
             pentanomial: is_paired.then_some(pentanomial),
@@ -630,12 +660,10 @@ impl Collector {
     }
 }
 
-/// Returns the half points of the engine that has White in the first game.
+/// Returns the half points of the engine that has White in the first game, or
+/// `None` unless both games count.
 fn pair_score(first: Scored, second: Scored) -> Option<u8> {
-    match (first, second) {
-        (Scored::Points { white: a, .. }, Scored::Points { white: b, .. }) => Some(a + 2 - b),
-        _ => None,
-    }
+    (first.is_counted && second.is_counted).then(|| first.white + 2 - second.white)
 }
 
 fn ratio(sum: u64, count: u64) -> Option<f64> {

@@ -1,0 +1,40 @@
+# Experiment A with the other policy: games that reach max_plies count as half a
+# point. The games are the same as in classical-vs-material.toml. Only their
+# evaluation differs.
+
+schema_version = 1
+name = "classical-vs-material-draw"
+description = "Full search with the classical evaluation against the same search with material only."
+seed = 42
+
+[tournament]
+format = "match"
+pairs = 40
+concurrency = 4
+max_plies = 400
+draw_policy = "auto-claim"
+
+[openings]
+path = "../openings/default.toml"
+selection = "random"
+
+[limits]
+type = "nodes"
+nodes = 20000
+
+[statistics]
+max_plies = "draw"
+
+[[engines]]
+name = "Classical"
+type = "native"
+preset = "full"
+evaluator = "classical"
+hash_mib = 16
+
+[[engines]]
+name = "Material"
+type = "native"
+preset = "full"
+evaluator = "material"
+hash_mib = 16

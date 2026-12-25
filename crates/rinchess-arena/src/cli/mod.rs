@@ -470,28 +470,27 @@ fn print_summary(store: &Store, summary: &Summary) {
         );
     }
     for pairing in &summary.pairings {
-        println!(
-            "\n{} vs {}: {}",
-            pairing.engine,
-            pairing.opponent,
-            report::tally(pairing.tally)
-        );
+        println!("\n{} vs {}", pairing.engine, pairing.opponent);
+        for line in report::basis(pairing).lines() {
+            println!("  {line}");
+        }
         for line in report::estimate(pairing).lines() {
             println!("  {line}");
         }
         if let Some(counts) = pairing.pentanomial {
-            println!("  pairs scoring 0, 0.5, 1, 1.5, 2: {counts:?}");
+            println!("  complete pairs scoring 0, 0.5, 1, 1.5, 2: {counts:?}");
         }
     }
     if let Some(sprt) = &summary.sprt {
         println!(
-            "\nSPRT [{}, {}]: LLR {:.3} in ({:.3}, {:.3}) after {} pairs, {}",
+            "\nSPRT [{}, {}]: LLR {:.3} in ({:.3}, {:.3}) after {} complete pairs, {} excluded, {}",
             sprt.elo0,
             sprt.elo1,
             sprt.llr,
             sprt.lower_bound,
             sprt.upper_bound,
             sprt.pairs,
+            sprt.excluded_pairs,
             sprt.stopping_reason
         );
     }

@@ -189,7 +189,8 @@ fn csv_line(record: &crate::record::GameRecord) -> String {
 fn summary_csv(summary: &Summary) -> String {
     let mut text = String::from(
         "engine,opponent,games,wins,draws,losses,cut_offs,score,elo,score_low,score_high,elo_low,\
-         elo_high,pairs,pair_0,pair_0.5,pair_1,pair_1.5,pair_2\n",
+         elo_high,pairs,pair_0,pair_0.5,pair_1,pair_1.5,pair_2,incomplete_pairs,inference_games,\
+         inference_wins,inference_draws,inference_losses,inference_cut_offs\n",
     );
     for pairing in &summary.pairings {
         let tally = pairing.tally;
@@ -216,6 +217,18 @@ fn summary_csv(summary: &Summary) -> String {
             Some(counts) => fields.extend(counts.map(|count| count.to_string())),
             None => fields.extend(std::iter::repeat_n(String::new(), 5)),
         }
+        let used = pairing.inference_tally;
+        fields.push(optional(pairing.incomplete_pairs));
+        fields.extend(
+            [
+                used.games(),
+                used.wins,
+                used.draws,
+                used.losses,
+                used.cut_offs,
+            ]
+            .map(|count| count.to_string()),
+        );
         text += &fields.join(",");
         text.push('\n');
     }
@@ -235,6 +248,31 @@ pub fn tally(tally: Tally) -> String {
     let mut text = format!("+{} ={} -{}", tally.wins, tally.draws, tally.losses);
     if tally.cut_offs > 0 {
         let _ = write!(text, " *{}", tally.cut_offs);
+    }
+    text
+}
+
+/// Contrasts all completed games of a pairing with those that the estimate is
+/// based on, in two or three lines.
+pub fn basis(pairing: &PairingSummary) -> String {
+    let used = pairing.inference_tally;
+    let mut text = format!(
+        "Raw results, all completed games: {}\n",
+        tally(pairing.tally)
+    );
+    match pairing.complete_pairs {
+        Some(pairs) => {
+            let _ = write!(text, "Paired inference: {pairs} complete pairs, ");
+        }
+        None => text += "Inference: ",
+    }
+    let _ = write!(text, "{} games: {}", used.games(), tally(used));
+    if let Some(count) = pairing.incomplete_pairs.filter(|&count| count > 0) {
+        let _ = write!(
+            text,
+            "\nLeft out of the inference: {count} pair{} with an excluded or missing game",
+            if count == 1 { "" } else { "s" }
+        );
     }
     text
 }
@@ -383,7 +421,9 @@ fn markdown(store: &Store, config: &ExperimentConfig, summary: &Summary) -> Stri
 
     line("\n## Games\n".to_owned());
     line(format!(
-        "{} of {} scheduled games completed, {} excluded from the statistics.",
+        "{} of {} scheduled games completed, {} of them excluded from the statistics. The results \
+         here and under *Participants* are raw: they show all completed games, with `*` for \
+         those cut off without a result.",
         summary.completed_games, summary.scheduled_games, summary.excluded_games
     ));
     line(format!(
@@ -432,8 +472,9 @@ fn markdown(store: &Store, config: &ExperimentConfig, summary: &Summary) -> Stri
         ));
     }
     line(
-        "\nNodes and depths are what each engine reports, averaged over the moves for which it \
-         does. Different programs count differently."
+        "\nThe score is the average over the games that are not excluded. It is descriptive. \
+         Estimates are given per pairing.\n\nNodes and depths are what each engine reports, \
+         averaged over the moves for which it does. Different programs count differently."
             .to_owned(),
     );
 
@@ -445,16 +486,12 @@ fn markdown(store: &Store, config: &ExperimentConfig, summary: &Summary) -> Stri
             "### {} against {}\n",
             pairing.engine, pairing.opponent
         ));
-        line(format!("- Games: {}", tally(pairing.tally)));
+        for part in basis(pairing).lines() {
+            line(format!("- {part}"));
+        }
         if let Some(counts) = pairing.pentanomial {
             line(format!(
-                "- Pair scores 0, 0.5, 1, 1.5, 2: {counts:?} in {} complete pairs",
-                pairing.complete_pairs.unwrap_or(0)
-            ));
-        }
-        if let Some(incomplete) = pairing.incomplete_pairs.filter(|&count| count > 0) {
-            line(format!(
-                "- {incomplete} incomplete pairs count as games, but not in the estimate"
+                "- Complete pairs scoring 0, 0.5, 1, 1.5, 2: {counts:?}"
             ));
         }
         for part in estimate(pairing).lines() {
@@ -480,13 +517,13 @@ fn markdown(store: &Store, config: &ExperimentConfig, summary: &Summary) -> Stri
             sprt.stopping_reason
         ));
         line(format!(
-            "- Based on the first {} counted pairs of at most {}, with scores {:?}; {} excluded, \
+            "- Based on the first {} complete pairs of at most {}, with scores {:?}; {} excluded, \
              {} completed but not used",
             sprt.pairs, sprt.max_pairs, sprt.pentanomial, sprt.excluded_pairs, sprt.unused_pairs
         ));
         line(
-            "- The estimates above include all completed games and are not corrected for \
-             stopping early, which biases them away from zero"
+            "- The estimates above include pairs completed after the decision and are not \
+             corrected for stopping early, which biases them away from zero"
                 .to_owned(),
         );
     }

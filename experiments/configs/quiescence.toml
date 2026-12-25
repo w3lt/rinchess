@@ -20,6 +20,9 @@ selection = "random"
 type = "nodes"
 nodes = 20000
 
+[statistics]
+max_plies = "exclude"
+
 [[engines]]
 name = "With-Quiescence"
 type = "native"

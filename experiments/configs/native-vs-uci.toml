@@ -20,6 +20,9 @@ path = "../openings/default.toml"
 type = "nodes"
 nodes = 20000
 
+[statistics]
+max_plies = "exclude"
+
 [[engines]]
 name = "Native"
 type = "native"

@@ -83,13 +83,13 @@ impl<'a> Progress<'a> {
         let remaining = total - completed;
         let elapsed = self.start.elapsed();
         let now = completed - self.completed_before;
-        let headline = results.headline(self.schedule);
+        let (raw, score) = results.headline(self.schedule);
         let mut line = format!(
             "[{}] {completed}/{total} games, {remaining} left | {} {} ({:.1}%)",
             clock_time(elapsed),
             self.schedule.games[0].white,
-            tally(headline),
-            100.0 * headline.score().unwrap_or(0.5),
+            tally(raw),
+            100.0 * score.unwrap_or(0.5),
         );
         if let Some(llr) = results.sprt_llr() {
             line += &format!(" | LLR {llr:.2}");

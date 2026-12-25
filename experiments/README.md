@@ -45,6 +45,7 @@ failure, 2 invalid input, 3 finished with failed engines, 4 interrupted.
 | Question                                 | File                                                     |
 |------------------------------------------|----------------------------------------------------------|
 | Classical against material evaluation    | [configs/classical-vs-material.toml](configs/classical-vs-material.toml) |
+| The same, with half a point for cut-off games | [configs/classical-vs-material-draw.toml](configs/classical-vs-material-draw.toml) |
 | Search with and without quiescence       | [configs/quiescence.toml](configs/quiescence.toml)       |
 | RinChess against RinChess over UCI       | [examples/rinchess-uci.toml](examples/rinchess-uci.toml) |
 | RinChess against your own Stockfish      | [examples/vs-stockfish.toml](examples/vs-stockfish.toml) |
@@ -124,7 +125,7 @@ analysis = "compact"               # or full, off
 
 [statistics]
 bootstrap_samples = 10000
-max_plies = "draw"                 # or exclude
+max_plies = "exclude"              # or draw: cut-off games count half a point
 forfeits = "include"
 engine_failures = "exclude"
 
@@ -195,7 +196,13 @@ repetitions are unknown to the arena and to engines. Both can be combined.
   than against other engines.
 - Look at the interval, not the estimate. If it contains 0, the experiment has not
   shown which engine is stronger.
-- Look at failures and cut-off games before the score.
+- Look at failures and cut-off games before the score. *Raw results* show all
+  completed games. *Paired inference* shows the subset behind the estimate, the
+  interval, the pentanomial counts, and the SPRT: opening pairs in which both games
+  count.
+- A game cut off at `max_plies` has no known result. By default its pair is left
+  out. `statistics.max_plies = "draw"` counts it as half a point instead. Choose
+  before the experiment, and report the choice.
 - Decide the number of games beforehand. Adding games until the result pleases
   invalidates the interval. If stopping early matters, use `[sprt]`, and report its
   decision rather than the Elo estimate.

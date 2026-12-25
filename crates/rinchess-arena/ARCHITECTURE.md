@@ -137,9 +137,17 @@ as material shows them), fivefold repetition, and the seventy-five-move rule.
 draws because of an evaluation.
 
 **Cut-off games.** After `max_plies` plies, not counting the opening, a game ends
-with the result `*`. `statistics.max_plies` decides whether it counts as half a
-point (`draw`, the default) or not at all (`exclude`). It is always shown
-separately, never as a draw.
+with the result `*`. It is always shown separately, never as a draw.
+`statistics.max_plies` decides what it means for the statistics:
+
+| `max_plies` | Meaning                                                      |
+|-------------|--------------------------------------------------------------|
+| `exclude` (default) | The result is unknown, so the game does not count. Its opening pair leaves the paired statistics, even if the other game was finished. |
+| `draw`      | The game counts as half a point, for both sides. This is a guess, to be chosen deliberately. |
+
+Neither is free of bias. Half a point pulls the score towards 50% if one side was
+winning. Leaving pairs out favors results that are reached quickly. If more than a
+few games are cut off, raise the limit instead of trusting either policy.
 
 **Losses without checkmate:**
 
@@ -155,7 +163,7 @@ moves leads to mate).
 An illegal move is a forfeit, because it is a move that the engine chose. A crash
 says something about the software but not about playing strength. Both classes can
 be included or excluded, and all of them are counted per engine in the report. An
-excluded game also excludes its opening pair from pair statistics, so check these
+excluded game also excludes its opening pair from paired inference, so check these
 counts first: excluding many failures would favor an engine that crashes in lost
 positions.
 
@@ -268,6 +276,20 @@ The players' tags contain only names.
 
 ## Statistics
 
+**Raw results and inference.** Reports keep two things apart:
+
+| | Games | Shown as |
+|---|---|---|
+| Raw results | all completed games as they ended, whatever the policies | *Games*, *Participants*, and *Raw results* of each pairing; `tally`, `as_white`, `as_black` in `summary.json` |
+| Paired inference | only opening pairs in which both games were completed and count | *Paired inference* of each pairing; `inference_tally`, `complete_pairs`, `pentanomial`, `estimate`, and `sprt` |
+
+Pairs that were begun but left out are counted as `incomplete_pairs`. They have no
+influence at all on the pentanomial counts, the estimated score and Elo, the
+bootstrap interval, or the SPRT, which passes over them. In between is the score per
+participant: it averages all games that count, including those whose partner does
+not, and is descriptive only. If openings are not paired, each game that counts
+enters the inference on its own.
+
 **Score and Elo.** For a score `p` per game, the *relative* Elo difference is
 `400 log₁₀(p / (1 − p))`. It describes these two engines under these conditions.
 It is not a rating. A score of 0 or 1 is reported as an infinite difference.
@@ -284,9 +306,6 @@ exactly. No interval is given for fewer than 10 clusters, or if all have the sam
 score, which leaves the variance unknown. The method assumes that openings are a
 sample of those of interest. Coverage is approximate for few clusters and for
 scores near 0 or 1.
-
-A game with a missing or excluded partner counts for the score, but the
-pentanomial counts and the SPRT use complete pairs only.
 
 Multiple pairings mean multiple comparisons. The intervals are not adjusted for
 this.
@@ -333,6 +352,7 @@ executable identifies the code.
 | scheduling, statistics, SPRT, configuration | unit tests; the SPRT against Fishtest's values |
 | endings, claims, forfeits   | `tests/controller.rs`, with scripted agents            |
 | misbehaving engines, cleanup | `tests/uci.rs`, with `tests/support/mock_engine.rs`  |
+| raw results, excluded games, and pairs | `tests/statistics.rs`          |
 | workers, isolation, native ↔ UCI equivalence | `tests/runner.rs`                    |
 | recovery, corruption, modified files | `tests/persistence.rs`                       |
 | notation and PGN            | `tests/pgn.rs`, against `shakmaty` and `pgn-reader`    |

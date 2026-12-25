@@ -290,7 +290,7 @@ impl Default for StatisticsConfig {
     fn default() -> Self {
         Self {
             bootstrap_samples: 10_000,
-            max_plies: MaxPliesPolicy::Draw,
+            max_plies: MaxPliesPolicy::Exclude,
             forfeits: Inclusion::Include,
             engine_failures: Inclusion::Exclude,
         }
@@ -301,9 +301,10 @@ impl Default for StatisticsConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MaxPliesPolicy {
-    /// As half a point each. They are still reported separately.
+    /// As half a point each, a guess about games whose result is unknown. They
+    /// are still reported separately.
     Draw,
-    /// Not at all.
+    /// Not at all, the default. Their opening pairs leave the paired statistics.
     Exclude,
 }
 
