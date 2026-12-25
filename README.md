@@ -30,9 +30,11 @@ from the approach and not from the rules implementation.
 - **Phase IV-A, the learning environment**, is complete: batched episodes with exact
   rewards and endings, a versioned tensor contract, reproducible starting positions,
   and a Python package for NumPy and PyTorch.
+- **Phase IV-B, the networks**, is complete: a relational transformer that estimates the
+  value of every legal action, a baseline, and the variants for planned comparisons.
 
-There is no model and no training yet, and no parallel search, opening book, or
-endgame tablebase.
+The networks are not trained, and there is no training yet. There is also no parallel
+search, opening book, or endgame tablebase.
 
 ## Workspace
 
@@ -51,7 +53,7 @@ rinchess/
 │   ├── README.md               method and interpretation
 │   ├── positions/              versioned research positions
 │   └── results/                ablation study
-├── training/                   the Python package `rinchess_rl`, configurations, examples
+├── training/                   the Python package `rinchess_rl` with the networks
 └── experiments/
     ├── README.md               how to run and interpret experiments
     ├── VALIDATION.md           what the first experiments showed
@@ -61,7 +63,7 @@ rinchess/
 
 `rinchess-uci` and `rinchess-arena` depend on `rinchess-search`, and all of them on
 `rinchess-core`. `rinchess-rl` depends only on the core. The design is explained in one
-document per crate:
+document per crate, and one for the networks:
 
 - [crates/rinchess-core/ARCHITECTURE.md](crates/rinchess-core/ARCHITECTURE.md),
 - [crates/rinchess-search/ARCHITECTURE.md](crates/rinchess-search/ARCHITECTURE.md),
@@ -69,7 +71,8 @@ document per crate:
 - [crates/rinchess-arena/ARCHITECTURE.md](crates/rinchess-arena/ARCHITECTURE.md),
   with the tournament rules and the statistics,
 - [crates/rinchess-rl/ARCHITECTURE.md](crates/rinchess-rl/ARCHITECTURE.md), with the
-  episodes, the tensor contract, and the dataset format.
+  episodes, the tensor contract, and the dataset format,
+- [training/ARCHITECTURE.md](training/ARCHITECTURE.md), with the networks.
 
 ## Playing against RinChess
 

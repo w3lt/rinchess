@@ -5,7 +5,9 @@ the rules of `rinchess-core`, as NumPy arrays that PyTorch can use without copyi
 exact meaning of episodes, arrays, and datasets is defined in
 [the architecture document](../crates/rinchess-rl/ARCHITECTURE.md).
 
-There is no model and no training here yet.
+The networks that estimate the value of every legal action are in `rinchess_rl.model`, and
+[ARCHITECTURE.md](ARCHITECTURE.md) defines them. They are not trained, and there is no
+training loop yet.
 
 ## Setup
 
@@ -22,7 +24,7 @@ uv run --locked pytest                               # about half a minute
 Run the second command again after changes to Rust code and after every `uv sync`, which
 removes the extension.
 
-PyTorch is optional. Only `rinchess_rl.tensors` imports it. For an installation without it
+PyTorch is optional. Only `rinchess_rl.tensors` and `rinchess_rl.model` import it. For an installation without it
 and without all tools, build a wheel, because `maturin develop` would install them again:
 
 ```sh
@@ -164,6 +166,56 @@ They are computed from `pieces`, so they need not be stored.
 `rinchess_rl.tensors.pair_channels` stacks them as a dense tensor for one batch, and
 `model_inputs` converts an observation, with `int64` for everything that is an index.
 
+## Values of actions
+
+```python
+import torch
+
+from rinchess_rl import VectorChessEnv
+from rinchess_rl.model import build_model, prepare, preset, select_greedy
+
+config = preset("tiny")  # Or "small", the default, or "base".
+model = build_model(config, seed=0).eval()
+
+env = VectorChessEnv(16, history=8)
+observation = env.reset()
+inputs = prepare(observation, config, "cpu", perspective=env.perspective)
+with torch.no_grad():
+    q = model(inputs)  # [16, 20]: one value for each action, 0 for padding.
+actions = select_greedy(q, inputs.legal_mask)  # NO_ACTION where nothing is legal.
+result = env.step(actions.numpy(), observation.generation)
+assert result.stepped.all()
+```
+
+The network is new, so these moves mean nothing. Its values belong to the player to move.
+`prepare` needs `perspective`, because the arrays do not show it, and accepts only `"actor"`.
+Gradients flow through `model(inputs)`, and one prepared batch can be used many times.
+Values must be compared with `legal_mask`: they may all be negative, and padding is 0.
+
+| Call | Effect |
+|---|---|
+| `preset(name, **changes)` | a configuration; contradictory options are errors |
+| `build_model(config, seed=...)` | a new network on the CPU |
+| `prepare(observation, config, device, perspective=...)` | all tensors that the network needs |
+| `model(inputs)`, `model.evaluate(inputs)` | the values, or also V and the advantages |
+| `select_greedy(q, legal_mask)` | the best legal actions for `step` |
+| `ablation("A6", "K=8", "tiny")`, `all_ablations()` | the planned comparisons |
+| `diagnose(model, inputs)` | sizes of activations and gradients of every layer |
+| `save_model(model, path)`, `load_model(path)` | parameters with their configuration |
+
+```python
+from rinchess_rl import VectorChessEnv
+from rinchess_rl.model import ablation, build_model, diagnose, prepare
+
+config = ablation("A3", "no-edges", "tiny")
+assert config.resolved()["edge_composition"] is None  # It has no effect here.
+observation = VectorChessEnv(4, history=8).reset()
+inputs = prepare(observation, config, perspective="actor")
+reports = diagnose(build_model(config, seed=0), inputs)
+assert "blocks.0.influence.gate_key" in reports
+assert all(report.gradient_norm >= 0 for report in reports.values())
+```
+
 ## Starting positions
 
 ```sh
@@ -242,8 +294,8 @@ uv run --locked python examples/device_check.py --require mps    # fails without
 uv run --locked pytest tests/test_tensors.py
 ```
 
-The check performs one update of a disposable network on real observations with every
-operation the next phase needs, on each device, and compares it with the CPU. The loss may
+The check performs one update of a disposable network on real observations with typical
+operations, on each device, and compares it with the CPU. The loss may
 differ by 1e-5 and each gradient by 1e-3 of its largest element. The unmodified
 `nn.Linear` is checked separately: its output and the gradients of input, weight, and bias
 may differ by 1e-4, for 1 to 256 rows. Numbers that are not finite always fail. Moving
@@ -258,14 +310,38 @@ unsupported operations to the CPU silently (`PYTORCH_ENABLE_MPS_FALLBACK`) is di
 > real Macs are affected. **Run the check on the machine that will train before trusting
 > any result from `mps`.**
 
+### The networks
+
+```sh
+uv run --locked python examples/model_check.py                   # all devices found
+uv run --locked python examples/model_check.py --require mps     # fails without MPS
+uv run --locked pytest tests/test_model_devices.py
+```
+
+This compares all values and all gradients of seven networks with the CPU, for equal
+parameters and boards. Each number may differ by `1e-4 + 1e-3 · |expected|`. The biases of
+the networks are random. In a new network they are 0, so a device that ignores them would
+pass: with `nn.Linear` as described above, a new `tiny` network differs by 1.5e-6, but one
+with other biases by 2.1. Where the defect is found, the check is repeated with biases that
+are added separately, to see whether anything else is wrong, and fails in any case.
+
+Result on the virtual Mac described above, where the check fails as it should: with
+`nn.Linear`, values differ by up to 1.1 and gradients by up to 39. With biases added
+separately, the largest differences of all seven networks are 2.7e-6 for values and 5.8e-6 for
+gradients, at most 1.4% of what is allowed. So nothing but the known defect was found. **No Mac
+with a real GPU has been checked yet.**
+
 ## Benchmarks
 
 ```sh
 cargo bench -p rinchess-rl                                                     # native
 uv run --locked python benchmarks/bench.py --dataset datasets/starts-10k       # Python
+uv run --locked python benchmarks/model_bench.py --device cpu                  # networks
+uv run --locked python benchmarks/model_bench.py --device mps
 ```
 
-Each takes less than a minute. The numbers below are medians in microseconds with the
+The first two take less than a minute each, the last two several minutes; `--only sizes`,
+`memory`, or `ablations` runs one part. The numbers below are medians in microseconds with the
 quartiles in brackets, from release builds on a macOS virtual machine with 4 cores of an
 Apple M4 Pro and 6 GB of memory, Python 3.13, NumPy 2.5.5, and PyTorch 2.16.0. Other
 programs were running (load about 2). Expect other numbers on other machines.
@@ -372,6 +448,122 @@ actor, reward, end, and episode. Rows of the first three layouts find the next s
 Transfers to `mps` include two synchronizations and cost about 3 ms on this virtual GPU, whatever
 the size.
 
+### The networks
+
+Medians in milliseconds with the quartiles in brackets, FP32, H = 8, seed 0, three warm-up
+repetitions, then 0.3 to 0.5 s and at least 5 repetitions for each number, each row in its own
+process. Measured on a **virtual machine** with 4 cores of an Apple M4 Pro and 6 GB of
+memory, macOS 26.6.2, Python 3.13.17, NumPy 2.5.5, PyTorch 2.16.0 with 4 threads, load about
+2 to 3. **These are not numbers for a Mac with 24 GB and its real GPU**, which have to be
+measured there. On the virtual GPU, `nn.Linear` ignores its bias, so the times for `mps` are
+those of a slightly wrong computation.
+
+"Forward + backward" contains no optimizer. "Peak RSS" is the largest resident memory of the
+process, including Python and PyTorch. "Device snapshot" is what the driver holds after the
+measurements; it contains a reserve of about 1 GiB and is no peak, which `mps` does not
+report. "Kept for backward" is what live tensors add during one forward pass.
+
+#### Batches on the CPU
+
+| preset | boards | B | P | M | adapter, ms | inference, ms | boards/s | forward + backward, ms | boards/s | peak RSS, MiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tiny | mixed | 1 | 20 | 50 | 0.3 [0.3, 0.3] | 8.1 [7.7, 8.3] | 123 | 22.6 [21.8, 26.6] | 44 | 237 |
+| tiny | mixed | 8 | 32 | 50 | 0.7 [0.7, 0.7] | 21.4 [20.7, 22.2] | 374 | 57.2 [57.2, 58.1] | 140 | 293 |
+| tiny | mixed | 32 | 32 | 50 | 2.0 [2.0, 2.2] | 47.7 [47.4, 49.9] | 671 | 143 [138, 143] | 225 | 485 |
+| tiny | mixed | 64 | 32 | 51 | 3.0 [2.9, 3.1] | 82.9 [80.8, 84.0] | 772 | 237 [235, 242] | 270 | 742 |
+| tiny | mixed | 128 | 32 | 51 | 4.7 [4.6, 5.0] | 146 [142, 148] | 875 | 447 [443, 452] | 287 | 1,257 |
+| tiny | mixed | 256 | 32 | 53 | 7.8 [7.5, 8.4] | 275 [269, 280] | 932 | 860 [858, 870] | 298 | 2,289 |
+| small | mixed | 1 | 20 | 50 | 0.3 [0.3, 0.3] | 18.5 [18.1, 18.7] | 54 | 51.5 [50.7, 52.0] | 19 | 281 |
+| small | mixed | 8 | 32 | 50 | 0.7 [0.7, 0.8] | 49.6 [49.4, 49.8] | 161 | 144 [141, 145] | 55 | 439 |
+| small | mixed | 32 | 32 | 50 | 2.1 [2.0, 2.2] | 120 [119, 122] | 267 | 352 [346, 354] | 91 | 995 |
+| small | mixed | 64 | 32 | 51 | 2.9 [2.8, 3.1] | 200 [197, 202] | 321 | 698 [670, 730] | 92 | 1,748 |
+| small | mixed | 128 | 32 | 51 | 4.8 [4.7, 5.2] | 426 [389, 469] | 301 | 1,278 [1,265, 1,297] | 100 | 3,217 |
+| small | mixed | 256 | skipped, about 5.8 GiB expected |  |  |  |  |  |  |  |
+| tiny | opening | 32 | 32 | 43 | 2.0 [1.9, 2.2] | 48.1 [47.5, 49.7] | 665 | 138 [135, 140] | 232 | 483 |
+| tiny | endgame | 32 | 5 | 28 | 1.5 [1.5, 1.6] | 18.5 [17.7, 19.1] | 1,734 | 56.5 [56.0, 57.2] | 567 | 310 |
+| small | opening | 32 | 32 | 43 | 2.0 [2.0, 2.2] | 116 [115, 117] | 275 | 350 [343, 350] | 91 | 988 |
+| small | endgame | 32 | 5 | 28 | 1.5 [1.5, 1.6] | 41.0 [40.3, 41.9] | 781 | 133 [128, 135] | 240 | 464 |
+| base | mixed | 1 | 20 | 50 | 0.3 [0.3, 0.3] | 25.2 [24.9, 25.6] | 40 | 72.4 [71.9, 72.6] | 14 | 458 |
+| base | mixed | 8 | 32 | 50 | 0.7 [0.7, 0.7] | 80.4 [77.8, 82.5] | 100 | 268 [264, 288] | 30 | 768 |
+
+#### Batches on `mps`
+
+| preset | boards | B | P | M | adapter, ms | inference, ms | boards/s | forward + backward, ms | boards/s | peak RSS, MiB | device snapshot, MiB | kept for backward, MiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tiny | mixed | 1 | 20 | 50 | 7.7 [7.0, 8.2] | 8.0 [7.7, 8.6] | 125 | 93.4 [90.2, 98.7] | 11 | 436 | 20 | 4 |
+| tiny | mixed | 8 | 32 | 50 | 11.5 [8.6, 12.3] | 8.1 [7.6, 8.6] | 982 | 97.1 [92.5, 98.9] | 82 | 440 | 1,124 | 46 |
+| tiny | mixed | 32 | 32 | 50 | 9.0 [8.0, 10.8] | 16.7 [16.4, 17.0] | 1,919 | 101 [100, 104] | 316 | 443 | 1,254 | 182 |
+| tiny | mixed | 64 | 32 | 51 | 9.3 [9.0, 10.2] | 32.1 [31.3, 32.3] | 1,997 | 119 [118, 119] | 540 | 452 | 1,206 | 363 |
+| tiny | mixed | 128 | 32 | 51 | 12.4 [12.0, 12.8] | 61.4 [61.2, 61.8] | 2,084 | 228 [227, 228] | 562 | 460 | 2,296 | 726 |
+| tiny | mixed | 256 | out of memory |  |  |  |  |  |  |  |  |  |
+| small | mixed | 1 | 20 | 50 | 7.6 [6.8, 8.3] | 14.0 [13.5, 14.4] | 72 | 171 [164, 183] | 6 | 444 | 68 | 14 |
+| small | mixed | 8 | 32 | 50 | 8.4 [8.1, 9.4] | 14.8 [14.2, 15.1] | 542 | 185 [179, 191] | 43 | 455 | 1,244 | 165 |
+| small | mixed | 32 | 32 | 50 | 9.0 [8.3, 10.7] | 34.0 [33.8, 34.6] | 942 | 190 [183, 196] | 168 | 455 | 1,774 | 660 |
+| small | mixed | 64 | 32 | 51 | 9.5 [9.3, 10.4] | 69.2 [68.7, 69.6] | 925 | 486 [484, 493] | 132 | 468 | 2,526 | 1,310 |
+| small | mixed | 128 | out of memory |  |  |  |  |  |  |  |  |  |
+| small | mixed | 256 | skipped, about 5.1 GiB expected |  |  |  |  |  |  |  |  |  |
+| tiny | opening | 32 | 32 | 43 | 8.7 [7.8, 9.6] | 16.5 [16.3, 16.8] | 1,942 | 99.7 [97.4, 108.1] | 321 | 442 | 1,254 | 181 |
+| tiny | endgame | 32 | 5 | 28 | 9.0 [8.0, 9.7] | 8.1 [7.6, 8.9] | 3,930 | 92.9 [92.7, 97.0] | 344 | 442 | 108 | 50 |
+| small | opening | 32 | 32 | 43 | 9.2 [8.5, 10.5] | 33.2 [33.0, 33.7] | 965 | 185 [182, 189] | 173 | 455 | 1,774 | 654 |
+| small | endgame | 32 | 5 | 28 | 8.7 [7.9, 10.1] | 14.5 [13.9, 15.3] | 2,209 | 181 [173, 183] | 177 | 452 | 260 | 181 |
+| base | mixed | 1 | 20 | 50 | 7.5 [6.8, 8.3] | 18.0 [17.6, 18.5] | 55 | 220 [215, 223] | 5 | 539 | 276 | 34 |
+| base | mixed | 8 | 32 | 50 | 8.4 [8.0, 9.5] | 20.3 [20.1, 20.8] | 394 | 225 [221, 244] | 36 | 541 | 1,588 | 403 |
+
+#### Ways to save memory, Small, B = 32
+
+| variant | CPU inference, ms | CPU forward + backward, ms | CPU peak RSS, MiB | MPS inference, ms | MPS forward + backward, ms | MPS device snapshot, MiB | MPS kept for backward, MiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| default | 121 [120, 123] | 370 [360, 383] | 995 | 33.7 [33.6, 33.9] | 201 [197, 206] | 1,774 | 660 |
+| action_chunk=8 | 142 [140, 151] | 420 [413, 422] | 1,019 | 60.3 [59.3, 61.0] | 226 [224, 228] | 806 | 657 |
+| checkpoint | 121 [118, 121] | 532 [511, 541] | 526 | 34.0 [33.5, 34.3] | 240 [232, 241] | 1,214 | 63 |
+| pooled edges | 111 [105, 128] | 333 [328, 344] | 975 | 32.1 [32.0, 32.5] | 192 [190, 196] | 750 | 636 |
+
+#### Ablations, Small, B = 32, in ms
+
+"Operations" are multiplications and additions in matrix products, counted and not timed.
+Percentages compare with the default. Variants that equal the default are left out.
+
+| variant | parameters | 10⁹ operations, forward | CPU inference | CPU forward + backward | MPS inference | MPS forward + backward |
+|---:|---:|---:|---:|---:|---:|---:|
+| default | 5,305,254 | 12.57 (100%) | 120 [117, 120] | 367 [358, 382] | 33.4 [33.4, 33.8] | 213 [205, 216] |
+| A0/squares | 2,350,402 | 3.82 (30%) | 24.2 [24.0, 25.9] | 82.1 [81.2, 86.4] | 7.0 [6.8, 7.2] | 73.5 [72.3, 73.7] |
+| A1/pieces-and-space | 4,774,582 | 8.44 (67%) | 58.9 [58.1, 59.2] | 182 [181, 184] | 16.5 [16.3, 16.7] | 133 [125, 136] |
+| A2/bias-off | 5,151,074 | 9.32 (74%) | 51.0 [50.7, 57.0] | 186 [159, 193] | 11.2 [11.1, 11.6] | 135 [131, 144] |
+| A2/tokens | 5,146,082 | 9.28 (74%) | 52.6 [50.7, 54.4] | 160 [153, 164] | 11.2 [10.6, 11.5] | 135 [131, 136] |
+| A2/geometry | 5,153,702 | 9.58 (76%) | 66.4 [60.9, 72.7] | 200 [198, 207] | 16.7 [16.5, 16.9] | 142 [139, 144] |
+| A2/attacks | 5,146,334 | 9.30 (74%) | 59.1 [58.2, 60.1] | 193 [188, 200] | 14.0 [13.8, 14.4] | 139 [134, 151] |
+| A2/geometry+attacks | 5,153,918 | 9.60 (76%) | 62.8 [62.4, 63.5] | 203 [192, 236] | 16.8 [16.5, 17.1] | 143 [135, 215] |
+| A2/full | 5,154,998 | 9.71 (77%) | 63.2 [62.9, 65.1] | 201 [197, 206] | 17.4 [17.2, 17.7] | 141 [137, 142] |
+| A3/no-edges | 5,154,998 | 9.71 (77%) | 63.3 [62.5, 63.5] | 199 [198, 206] | 17.3 [17.1, 17.6] | 141 [134, 142] |
+| A3/nodes | 5,270,694 | 11.81 (94%) | 96.9 [94.6, 99.6] | 323 [317, 343] | 31.2 [28.9, 32.4] | 165 [161, 167] |
+| A4/nodes | 5,270,694 | 11.81 (94%) | 98.9 [95.4, 99.7] | 334 [333, 340] | 28.9 [28.5, 29.7] | 166 [160, 168] |
+| A4/nodes+composition | 5,275,590 | 12.32 (98%) | 106 [105, 107] | 348 [330, 409] | 30.6 [30.3, 30.8] | 174 [173, 205] |
+| A5/reads | 4,726,086 | 11.61 (92%) | 101 [98, 102] | 319 [310, 337] | 29.5 [29.1, 29.7] | 150 [148, 157] |
+| A6/K=1 | 5,304,870 | 12.01 (96%) | 112 [111, 119] | 344 [339, 365] | 28.7 [28.3, 28.8] | 189 [186, 191] |
+| A6/K=8 | 5,305,766 | 13.32 (106%) | 131 [129, 135] | 397 [393, 408] | 40.5 [39.9, 41.0] | 231 [223, 236] |
+| A7/file+rank | 5,300,262 | 12.53 (100%) | 123 [122, 123] | 384 [374, 404] | 33.1 [33.0, 33.2] | 200 [197, 205] |
+| A8/unified | 5,367,618 | 12.79 (102%) | 116 [115, 118] | 363 [354, 379] | 34.1 [33.8, 34.6] | 202 [188, 217] |
+| A8/separate | 5,242,890 | 12.35 (98%) | 118 [113, 121] | 354 [348, 363] | 34.8 [34.5, 35.4] | 198 [189, 225] |
+| A9/softmax | 5,186,970 | 12.07 (96%) | 112 [110, 120] | 337 [327, 358] | 30.9 [30.5, 31.1] | 173 [164, 175] |
+| A10/direct | 4,906,214 | 10.69 (85%) | 100 [98, 102] | 314 [307, 323] | 31.9 [31.4, 32.1] | 175 [168, 178] |
+| A10/relational-pooled-edges | 5,305,254 | 12.04 (96%) | 107 [104, 108] | 330 [325, 333] | 33.2 [33.0, 33.5] | 185 [182, 186] |
+| A11/standard | 5,238,565 | 12.56 (100%) | 121 [119, 136] | 361 [360, 381] | 34.0 [33.6, 34.7] | 184 [179, 187] |
+
+#### What limits the batch
+
+- What is kept for the backward pass grows linearly with the batch: about 20 MiB for each
+  board with Small and 5.7 MiB with Tiny. Boards with fewer pieces need much less: endgames
+  with 5 pieces keep 181 MiB instead of 660 MiB at B = 32, though they have fewer actions too.
+- `checkpoint` keeps a tenth (63 MiB) for 1.2 to 1.5 times the time. It is the way to
+  larger batches.
+- `action_chunk=8` and pooled pairs hardly change what is kept, but the snapshot falls from 1.8
+  to 0.8 GiB. The logits from every action to all pairs are large, but temporary. In chunks,
+  inference takes 1.2 times as long on the CPU and 1.8 times on `mps`.
+- States of pairs cost more time than their operations suggest: without them (A3) inference
+  takes about half as long, with 77% of the operations.
+- Up to B = 32, forward + backward on `mps` takes about the same time for any batch, so up to
+  B = 8 the CPU is faster.
+
 ## Development
 
 ```sh
@@ -383,8 +575,9 @@ uv run --locked mypy
 | Path | Content |
 |---|---|
 | `python/rinchess_rl/` | the package; `_native.pyi` describes the extension |
+| `python/rinchess_rl/model/` | the networks, see [ARCHITECTURE.md](ARCHITECTURE.md) |
 | `configs/` | datasets and opening families for training |
-| `examples/` | random play and the device check |
+| `examples/` | random play and the checks of devices |
 | `benchmarks/` | measurements |
 | `tests/` | among others, a comparison with python-chess, which is only used there |
 

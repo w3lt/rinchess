@@ -4,8 +4,9 @@ This document defines the episodes, the tensors, and the datasets that RinChess 
 for reinforcement learning. How to use them from Python is described in
 [training/README.md](../../training/README.md).
 
-There is no model, no training, and no replay buffer yet. This is the interface for
-them.
+This is the interface for models, which are described in
+[training/ARCHITECTURE.md](../../training/ARCHITECTURE.md). There is no training and no
+replay buffer yet.
 
 ```text
 rinchess-core <── rinchess-rl <── rinchess-python ──> Python package `rinchess_rl`
