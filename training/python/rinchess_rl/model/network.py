@@ -10,6 +10,7 @@ from rinchess_rl.model.decoder import (
     DirectDecoder,
     DuelingHead,
     QValues,
+    RelationalDecoder,
     StandardHead,
 )
 from rinchess_rl.model.edges import EdgeEncoder
@@ -21,7 +22,7 @@ from rinchess_rl.model.encoders import (
     SquareEncoder,
 )
 from rinchess_rl.model.inputs import ModelInputs
-from rinchess_rl.model.layers import initialize
+from rinchess_rl.model.layers import initialize, maybe_checkpoint
 
 
 class QNetwork(nn.Module):
@@ -33,8 +34,6 @@ class QNetwork(nn.Module):
     def __init__(self, config: ModelConfig) -> None:
         """Create all modules that this configuration uses, and no others."""
         super().__init__()
-        if config.decoder != "direct":
-            raise NotImplementedError("the relational decoder")
         self.config = config
         self.squares = SquareEncoder(config)
         self.history = HistoryEncoder(config) if config.history > 1 else None
@@ -52,7 +51,8 @@ class QNetwork(nn.Module):
         self.context = GlobalEncoder(config)
         self.blocks = nn.ModuleList(block(config) for _ in range(config.blocks))
         self.actions = ActionEncoder(config)
-        self.decoder = DirectDecoder(config)
+        decoder = RelationalDecoder if config.decoder == "relational" else DirectDecoder
+        self.decoder = decoder(config)
         self.head = (DuelingHead if config.head == "dueling" else StandardHead)(config)
         initialize(self)
 
@@ -65,7 +65,7 @@ class QNetwork(nn.Module):
         self._check(inputs)
         streams = self.encode(inputs)
         for block in self.blocks:
-            streams = block(streams, inputs)
+            streams = maybe_checkpoint(self.config.checkpoint, block, streams, inputs)
         actions = self.decoder(self.actions(streams, inputs), streams, inputs)
         found: QValues = self.head(actions, streams.globals, inputs.legal_mask)
         return found

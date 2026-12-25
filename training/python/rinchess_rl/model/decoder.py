@@ -1,6 +1,7 @@
 """From the final streams to one number for each candidate action."""
 
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 from torch import Tensor, nn
@@ -8,8 +9,14 @@ from torch import Tensor, nn
 from rinchess_rl._native import NO_ACTION
 from rinchess_rl.model.backbone import Streams
 from rinchess_rl.model.config import ModelConfig
+from rinchess_rl.model.edges import pair_mask
 from rinchess_rl.model.inputs import ModelInputs
-from rinchess_rl.model.layers import Read, ResidualLinear
+from rinchess_rl.model.layers import FeedForward, Read, ResidualLinear, maybe_checkpoint
+
+type Sources = dict[str, tuple[Tensor, Tensor | None]]
+"""Tokens ``[B, N, W]`` and masks ``[B, N]`` by name."""
+type Prepared = dict[str, tuple[tuple[Tensor, Tensor], Tensor | None]]
+"""Keys, values, and masks by name."""
 
 CODE_WIDTH = 8
 PROMOTIONS = 5
@@ -119,6 +126,90 @@ class DirectDecoder(nn.Module):
         summary = self.pool(streams.globals).expand_as(actions)
         found: Tensor = actions + self.mix(torch.cat([actions, summary], dim=-1))
         return found
+
+
+class DecoderBlock(nn.Module):
+    """Every action reads each kind of tokens with its own softmax, then itself."""
+
+    def __init__(self, config: ModelConfig) -> None:
+        """Create one attention for each kind of tokens that the backbone has."""
+        super().__init__()
+        width, heads, depth = config.width, config.heads, config.decoder_blocks
+        sources = {
+            "pieces": (width, width),
+            "squares": (config.square_width, width),
+            "globals": (width, width),
+        }
+        if config.dynamic_edges:
+            sources["edges"] = (config.edge_width, config.edge_read_width)
+        self.norm = nn.LayerNorm(width)
+        self.reads = nn.ModuleDict(
+            {name: Read(width, source, inner, heads) for name, (source, inner) in sources.items()}
+        )
+        self.fuse = ResidualLinear(sum(inner for _, inner in sources.values()), width, depth)
+        self.feed = FeedForward(width, config.expansion, depth)
+
+    def prepare(self, sources: Sources) -> Prepared:
+        """Return keys, values, and masks, which all actions share."""
+        reads: dict[str, Any] = dict(self.reads.items())
+        return {
+            name: (read.source(sources[name][0]), sources[name][1]) for name, read in reads.items()
+        }
+
+    def forward(self, actions: Tensor, prepared: Prepared) -> Tensor:
+        """Return the new tokens of the actions, which never see each other."""
+        query = self.norm(actions)
+        reads: dict[str, Any] = dict(self.reads.items())
+        found = [read.read(query, *prepared[name]) for name, read in reads.items()]
+        actions = actions + self.fuse(torch.cat(found, dim=-1))
+        result: Tensor = actions + self.feed(actions)
+        return result
+
+
+class RelationalDecoder(nn.Module):
+    """Every action asks all final tokens of the board on its own."""
+
+    def __init__(self, config: ModelConfig) -> None:
+        """Create the blocks."""
+        super().__init__()
+        self.is_pooled = config.edge_access == "pooled"
+        self.chunk = config.action_chunk
+        self.checkpoint = config.checkpoint
+        self.blocks = nn.ModuleList(DecoderBlock(config) for _ in range(config.decoder_blocks))
+
+    def forward(self, actions: Tensor, streams: Streams, inputs: ModelInputs) -> Tensor:
+        """Return the final tokens of the actions, ``[B, M, D]``."""
+        assert streams.pieces is not None
+        sources: Sources = {
+            "pieces": (streams.pieces, inputs.piece_mask),
+            "squares": (streams.space, None),
+            "globals": (streams.globals, None),
+        }
+        if streams.edges is not None:
+            sources["edges"] = (
+                (pool_edges(streams.edges, inputs.piece_mask), inputs.piece_mask)
+                if self.is_pooled
+                else (streams.edges.flatten(1, 2), pair_mask(inputs.piece_mask).flatten(1))
+            )
+        blocks: list[Any] = list(self.blocks)
+        prepared = [block.prepare(sources) for block in blocks]
+
+        def decode(part: Tensor) -> Tensor:
+            for block, shared in zip(blocks, prepared, strict=True):
+                part = block(part, shared)
+            return part
+
+        parts = torch.split(actions, self.chunk or actions.shape[1], dim=1)
+        return torch.cat([maybe_checkpoint(self.checkpoint, decode, part) for part in parts], dim=1)
+
+
+def pool_edges(edges: Tensor, mask: Tensor) -> Tensor:
+    """Return the mean of all pairs that start at each piece, ``[B, P, E]``.
+
+    An approximation: an action sees what a piece relates to, but not which pair it is.
+    """
+    count = mask.sum(dim=1).clamp(min=1)
+    return edges.sum(dim=2) / count[:, None, None]
 
 
 def scorer(width: int) -> nn.Sequential:

@@ -35,6 +35,11 @@ SPATIAL: dict[str, Any] = {
     "influence_heads": (8, 0, 0),
 }
 CONFIGS = {
+    "tiny": preset("tiny"),
+    "tiny-standard": preset("tiny", head="standard"),
+    "tiny-pooled": preset("tiny", edge_access="pooled"),
+    "tiny-no-edges": preset("tiny", **NO_EDGES),
+    "tiny-chunked": preset("tiny", action_chunk=7, checkpoint=True),
     "baseline": preset("tiny", **SQUARE),
     "baseline-standard": preset("tiny", **SQUARE, head="standard", global_feedback=False),
     "spatial": preset("tiny", **SPATIAL, **NO_EDGES),

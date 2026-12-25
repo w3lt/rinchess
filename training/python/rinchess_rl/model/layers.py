@@ -1,10 +1,13 @@
 """Attention, feed-forward layers, and their initialization."""
 
 import math
+from collections.abc import Callable
+from typing import Any
 
 import torch
 from torch import Tensor, nn
 from torch.nn import functional
+from torch.utils.checkpoint import checkpoint
 
 
 class ResidualLinear(nn.Linear):
@@ -148,3 +151,11 @@ class CrossAttention(nn.Module):
         """Return the change of each query, ``[B, N, query_width]``."""
         found: Tensor = self.output(self.attention(self.norm(query), tokens, mask, bias))
         return found
+
+
+def maybe_checkpoint(is_enabled: bool, function: Callable[..., Any], *arguments: Any) -> Any:
+    """Call a function, and if enabled forget its activations until the backward pass."""
+    if not (is_enabled and torch.is_grad_enabled()):
+        return function(*arguments)
+    # Nothing here is random, so no random state has to be restored.
+    return checkpoint(function, *arguments, use_reentrant=False, preserve_rng_state=False)
