@@ -21,6 +21,8 @@ class Streams:
     """``[B, 64, S]``: what the blocks added to ``board``."""
     globals: Tensor
     """``[B, K, D]``."""
+    pieces: Tensor | None = None
+    """``[B, P, D]``: zero for padding, ``None`` in the baseline."""
 
     @property
     def space(self) -> Tensor:
@@ -90,6 +92,66 @@ class SquareBlock(nn.Module):
         if self.feedback is not None:
             squares = squares + self.feedback(board + squares, tokens, None)
         return Streams(board, squares, tokens)
+
+
+class RelationalBlock(nn.Module):
+    """Pieces read pieces, squares read pieces, and pieces read squares."""
+
+    def __init__(self, config: ModelConfig) -> None:
+        """Create the layers that this configuration uses."""
+        super().__init__()
+        width, square, heads = config.width, config.square_width, config.heads
+        depth, channels = config.blocks, config.relation_channels
+        explicit = config.explicit_bias
+
+        self.piece_attention = CrossAttention(width, width, width, heads, depth)
+        self.piece_bias = PairBias(channels, heads) if explicit else None
+        self.piece_feed = FeedForward(width, config.expansion, depth)
+
+        self.influence = CrossAttention(square, width, square, heads, depth)
+        self.influence_bias = nn.Linear(channels, heads, bias=False) if explicit else None
+        self.square_feed = FeedForward(square, config.expansion, depth)
+
+        self.inspection = CrossAttention(width, square, width, heads, depth)
+        self.inspection_bias = nn.Linear(channels, heads, bias=False) if explicit else None
+
+        sources = {"pieces": (width, width), "squares": (square, width)}
+        self.read = GlobalUpdate(config, sources)
+        self.piece_feedback = self.square_feedback = None
+        if config.global_feedback:
+            self.piece_feedback = CrossAttention(width, width, width, heads, depth)
+            self.square_feedback = CrossAttention(square, width, square, heads, depth)
+
+    def forward(self, streams: Streams, inputs: ModelInputs) -> Streams:
+        """Return the state after this block."""
+        assert streams.pieces is not None
+        mask = inputs.piece_mask
+        exists = mask[:, :, None]
+        board, squares, pieces = streams.board, streams.squares, streams.pieces
+
+        bias = None if self.piece_bias is None else self.piece_bias(inputs.piece_to_piece)
+        pieces = pieces + self.piece_attention(pieces, pieces, mask, bias) * exists
+        pieces = pieces + self.piece_feed(pieces) * exists
+
+        # The features always lead from the piece to the square, whoever reads.
+        bias = None
+        if self.influence_bias is not None:
+            bias = self.influence_bias(inputs.piece_to_square).permute(0, 3, 2, 1)
+        squares = squares + self.influence(board + squares, pieces, mask, bias)
+        squares = squares + self.square_feed(board + squares)
+
+        bias = None
+        if self.inspection_bias is not None:
+            bias = self.inspection_bias(inputs.piece_to_square).permute(0, 3, 1, 2)
+        pieces = pieces + self.inspection(pieces, board + squares, None, bias) * exists
+
+        tokens = self.read(
+            streams.globals, {"pieces": (pieces, mask), "squares": (board + squares, None)}
+        )
+        if self.piece_feedback is not None and self.square_feedback is not None:
+            pieces = pieces + self.piece_feedback(pieces, tokens, None) * exists
+            squares = squares + self.square_feedback(board + squares, tokens, None)
+        return Streams(board, squares, tokens, pieces)
 
 
 class PairBias(nn.Module):

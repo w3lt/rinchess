@@ -1,5 +1,6 @@
 """What every network must do, whatever its options are."""
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -10,6 +11,7 @@ torch = pytest.importorskip("torch")
 from model_cases import (  # noqa: E402
     KNIGHTS,
     MANY_MOVES,
+    NO_EDGES,
     SQUARE,
     change,
     ordinary,
@@ -27,9 +29,19 @@ from rinchess_rl.model import (  # noqa: E402
     select_greedy,
 )
 
+SPATIAL: dict[str, Any] = {
+    **NO_EDGES,
+    "decoder": "direct",
+    "gated_influence": False,
+    "influence_heads": (8, 0, 0),
+}
 CONFIGS = {
     "baseline": preset("tiny", **SQUARE),
     "baseline-standard": preset("tiny", **SQUARE, head="standard", global_feedback=False),
+    "spatial": preset("tiny", **SPATIAL),
+    "spatial-tokens": preset(
+        "tiny", **SPATIAL, relations="tokens", explicit_bias=False, geometry_mlp=False
+    ),
 }
 
 ACTION_ARRAYS = ("from_square", "to_square", "promotion", "action_kind", "claim_rule", "legal_mask")
@@ -149,6 +161,51 @@ def test_padding_changes_nothing(config: ModelConfig) -> None:
     assert found.shape[1] > 300
     close(found[:, : expected.shape[1]], expected)
     assert not found[:, expected.shape[1] :].any()
+
+
+def test_slots_without_pieces_change_nothing(config: ModelConfig) -> None:
+    if config.backbone == "square":
+        pytest.skip("the baseline has no pieces")
+    inputs = inputs_of(ordinary()[1], config)
+    model = network(config).eval()
+    batch, slots = inputs.piece_mask.shape
+
+    def grown(tensor: Any, dims: tuple[int, ...], value: float) -> Any:
+        """Add three slots with nonsense, which the mask must hide."""
+        if tensor is None:
+            return None
+        padding = [0, 0] * tensor.ndim
+        for dim in dims:
+            padding[2 * (tensor.ndim - 1 - dim) + 1] = 3
+        return torch.nn.functional.pad(tensor, padding, value=value)
+
+    slot = inputs.piece_slot.masked_fill(inputs.piece_slot == slots, slots + 3)
+    wide = replace(
+        inputs,
+        piece_square=grown(inputs.piece_square, (1,), 7),
+        piece_mask=grown(inputs.piece_mask, (1,), False),
+        piece_slot=slot,
+        piece_to_square=grown(inputs.piece_to_square, (1,), 5.0),
+        piece_to_piece=grown(inputs.piece_to_piece, (1, 2), 5.0),
+    )
+    assert wide.piece_mask.shape == (batch, slots + 3)
+    close(model(wide), model(inputs))
+
+
+def test_a_far_empty_square_can_change_a_value(config: ModelConfig) -> None:
+    # History is the only thing that differs, on a square where nothing stands now.
+    _, observation = ordinary()
+    model = network(config).eval()
+    before = model(inputs_of(observation, config))
+    history = observation.history_pieces.copy()
+    square = 40
+    assert observation.pieces[1, square] == 0
+    assert observation.history_valid[1, 1]
+    history[1, 1, square] = 5
+    after = model(inputs_of(change(observation, history_pieces=history), config))
+    legal = torch.tensor(observation.legal_mask[1])
+    assert (after[1, legal] != before[1, legal]).any()
+    close(after[0], before[0])
 
 
 def test_codes_of_invalid_actions_and_positions_do_not_matter(config: ModelConfig) -> None:

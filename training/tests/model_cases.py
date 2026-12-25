@@ -6,14 +6,19 @@ from typing import Any
 import numpy as np
 from rinchess_rl import Observation, Start, VectorChessEnv
 
-SQUARE: dict[str, Any] = {
-    "backbone": "square",
-    "decoder": "direct",
+NO_EDGES: dict[str, Any] = {
     "dynamic_edges": False,
     "edge_nodes": False,
     "edge_composition": False,
     "edge_feedback": False,
+}
+"""Options of a network without states of pairs."""
+
+SQUARE: dict[str, Any] = {
+    "backbone": "square",
+    "decoder": "direct",
     "gated_influence": False,
+    **NO_EDGES,
 }
 """Options of the baseline without pieces."""
 

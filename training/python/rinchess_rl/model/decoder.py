@@ -41,7 +41,12 @@ class ActionEncoder(nn.Module):
         width, square = config.width, config.square_width
         self.no_square = nn.Parameter(torch.empty(square))
         self.square_norm = nn.LayerNorm(square)
-        self.moving = nn.Linear(square, width)
+        self.has_pieces = config.backbone == "relational"
+        if self.has_pieces:
+            self.no_piece = nn.Parameter(torch.empty(width))
+            self.piece_norm = nn.LayerNorm(width)
+        else:
+            self.moving = nn.Linear(square, width)
         self.promotion = nn.Embedding(PROMOTIONS, CODE_WIDTH)
         self.kind = nn.Embedding(KINDS, CODE_WIDTH)
         self.rule = nn.Embedding(RULES, CODE_WIDTH)
@@ -51,8 +56,14 @@ class ActionEncoder(nn.Module):
         """Return ``[B, M, D]``. Nothing in it depends on the index of an action."""
         squares = self.square_norm(with_sentinel(streams.space, self.no_square))
         source = take(squares, inputs.from_square)
+        if self.has_pieces:
+            assert streams.pieces is not None
+            pieces = self.piece_norm(with_sentinel(streams.pieces, self.no_piece))
+            moving = take(pieces, inputs.piece_slot.gather(1, inputs.from_square))
+        else:
+            moving = self.moving(source)
         parts = [
-            self.moving(source),
+            moving,
             source,
             take(squares, inputs.to_square),
             self.promotion(inputs.promotion),

@@ -3,7 +3,7 @@
 import torch
 from torch import Tensor, nn
 
-from rinchess_rl.model.backbone import SquareBlock, Streams
+from rinchess_rl.model.backbone import RelationalBlock, SquareBlock, Streams
 from rinchess_rl.model.config import ModelConfig
 from rinchess_rl.model.decoder import (
     ActionEncoder,
@@ -12,7 +12,13 @@ from rinchess_rl.model.decoder import (
     QValues,
     StandardHead,
 )
-from rinchess_rl.model.encoders import PIECE_CODES, GlobalEncoder, HistoryEncoder, SquareEncoder
+from rinchess_rl.model.encoders import (
+    PIECE_CODES,
+    GlobalEncoder,
+    HistoryEncoder,
+    PieceEncoder,
+    SquareEncoder,
+)
 from rinchess_rl.model.inputs import ModelInputs
 from rinchess_rl.model.layers import initialize
 
@@ -26,13 +32,30 @@ class QNetwork(nn.Module):
     def __init__(self, config: ModelConfig) -> None:
         """Create all modules that this configuration uses, and no others."""
         super().__init__()
+        missing = {
+            "dynamic_edges": config.dynamic_edges,
+            "influence_heads": config.backbone == "relational"
+            and config.influence_heads != (config.heads, 0, 0),
+            "gated_influence": config.gated_influence,
+            "decoder": config.decoder != "direct",
+        }
+        if any(missing.values()):
+            raise NotImplementedError([name for name, is_used in missing.items() if is_used])
         self.config = config
         self.squares = SquareEncoder(config)
         self.history = HistoryEncoder(config) if config.history > 1 else None
-        # Without tokens for pieces, squares must show the current position themselves.
-        self.occupancy = nn.Embedding(PIECE_CODES, config.square_width)
+        self.pieces: PieceEncoder | None = None
+        self.occupancy: nn.Embedding | None = None
+        block: type[nn.Module]
+        if config.backbone == "relational":
+            self.pieces = PieceEncoder(config)
+            block = RelationalBlock
+        else:
+            # Without tokens for pieces, squares must show the current position themselves.
+            self.occupancy = nn.Embedding(PIECE_CODES, config.square_width)
+            block = SquareBlock
         self.context = GlobalEncoder(config)
-        self.blocks = nn.ModuleList(SquareBlock(config) for _ in range(config.blocks))
+        self.blocks = nn.ModuleList(block(config) for _ in range(config.blocks))
         self.actions = ActionEncoder(config)
         self.decoder = DirectDecoder(config)
         self.head = (DuelingHead if config.head == "dueling" else StandardHead)(config)
@@ -54,11 +77,17 @@ class QNetwork(nn.Module):
 
     def encode(self, inputs: ModelInputs) -> Streams:
         """Return the state before the first block. Nothing is kept between calls."""
-        board = self.squares().expand(len(inputs.pieces), -1, -1)
+        static = self.squares()
+        board = static.expand(len(inputs.pieces), -1, -1)
         if self.history is not None:
             board = board + self.history(inputs.history_pieces, inputs.history_valid)
-        board = board + self.occupancy(inputs.pieces)
-        return Streams(board, torch.zeros_like(board), self.context(inputs.context))
+        if self.occupancy is not None:
+            board = board + self.occupancy(inputs.pieces)
+        pieces = None
+        if self.pieces is not None:
+            square, mask = inputs.piece_square, inputs.piece_mask
+            pieces = self.pieces(inputs.pieces.gather(1, square), square, mask, static)
+        return Streams(board, torch.zeros_like(board), self.context(inputs.context), pieces)
 
     def _check(self, inputs: ModelInputs) -> None:
         """Raise ``ValueError`` for inputs that were prepared for another configuration."""
@@ -68,7 +97,8 @@ class QNetwork(nn.Module):
             raise ValueError(f"the inputs have {found} positions instead of {config.history}")
         if not config.uses_relations:
             return
-        relations = inputs.square_to_square
+        is_square = config.backbone == "square"
+        relations = inputs.square_to_square if is_square else inputs.piece_to_square
         channels = None if relations is None else relations.shape[-1]
         if channels != config.relation_channels:
             raise ValueError(
