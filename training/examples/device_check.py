@@ -8,6 +8,7 @@ a model and is not trained.
 
 import argparse
 import copy
+import math
 import os
 import subprocess
 import sys
@@ -37,6 +38,17 @@ GRADIENT_TOLERANCE = 1e-3
 """Allowed difference of a gradient, relative to its largest element."""
 
 
+def largest_error(found: Tensor, expected: Tensor, unit: float = 1.0) -> float:
+    """Return the largest difference, relative to the largest expected number.
+
+    Expected numbers below ``unit`` count as ``unit``. The result is infinite if any
+    number on either side is not finite, so it never passes a comparison.
+    """
+    if not (torch.isfinite(found).all() and torch.isfinite(expected).all()):
+        return math.inf
+    return (found - expected).abs().max().item() / max(unit, expected.abs().max().item())
+
+
 class Linear(nn.Linear):
     """A linear layer that adds its bias in a separate operation.
 
@@ -58,7 +70,7 @@ def bias_defect(device: torch.device) -> float:
     with torch.no_grad():
         expected = layer(batch)
         found = copy.deepcopy(layer).to(device)(batch.to(device)).cpu()
-    return float((found - expected).abs().max())
+    return largest_error(found, expected)
 
 
 def is_virtual_mac() -> bool:
@@ -216,19 +228,15 @@ def compare(device: torch.device, seed: int = 0) -> tuple[float, float]:
     """Compare an update with the CPU.
 
     Returns the difference of the losses and the largest relative difference of a
-    gradient.
+    gradient, both infinite if a number is not finite.
     """
     torch.manual_seed(seed)
     probe = Probe()
     batch = example_batch(seed=seed)
     loss, gradients = update(copy.deepcopy(probe), batch, torch.device("cpu"))
     other_loss, other_gradients = update(copy.deepcopy(probe), batch, device)
-    difference = 0.0
-    for name, gradient in gradients.items():
-        scale = max(gradient.abs().max().item(), 1e-8)
-        largest = (gradient - other_gradients[name]).abs().max().item()
-        difference = max(difference, largest / scale)
-    return abs(loss.item() - other_loss.item()) / max(1.0, abs(loss.item())), difference
+    errors = [largest_error(other_gradients[name], gradients[name], 1e-8) for name in gradients]
+    return largest_error(other_loss, loss), max(errors)
 
 
 def main() -> None:
@@ -253,9 +261,10 @@ def main() -> None:
             f"gradients {gradient:.1e} ({'within' if is_equal else 'OUTSIDE'} the tolerances)"
         )
         defect = bias_defect(device)
-        if defect > LAYER_TOLERANCE:
+        is_defective = not defect <= LAYER_TOLERANCE
+        if is_defective:
             print(f"{device}: DEFECT: nn.Linear is wrong by {defect:.1e}, do not train here")
-        failed = failed or not is_equal or defect > LAYER_TOLERANCE
+        failed = failed or not is_equal or is_defective
     for kind in {"mps", "cuda"} - set(kinds):
         print(f"{kind}: untested, not available")
     if failed:
