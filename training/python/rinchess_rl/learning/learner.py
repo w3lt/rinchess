@@ -1,0 +1,310 @@
+"""One learner: two networks, an optimizer, and the order of an update.
+
+The learner knows no chess. A network is any module that turns a batch of inputs into values
+``[B, M]``, so that exact games can test the same code that learns chess.
+"""
+
+import copy
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+import torch
+from torch import Tensor, nn
+from torch.nn import functional
+
+from rinchess_rl.learning.targets import NonfiniteError, negamax_targets, select_values
+
+
+class LearnerInvalidError(RuntimeError):
+    """A step left the learner in an unknown state. It has to be replaced."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LearnerConfig:
+    """How to learn. The defaults are the pilot values of phase IV-C.
+
+    There is no option for a discount or for rewards along the way: a value is the expected
+    result of the game.
+    """
+
+    first_rate: float = 3e-5
+    """The learning rate of update 1."""
+    last_rate: float = 3e-4
+    """The learning rate of update ``warmup`` and all later ones."""
+    warmup: int = 500
+    betas: tuple[float, float] = (0.9, 0.999)
+    epsilon: float = 1e-8
+    weight_decay: float = 0.01
+    """Applies to all trainable parameters alike, also to biases and normalization."""
+    gradient_limit: float = 1.0
+    """The largest norm of all gradients together."""
+    huber_delta: float = 1.0
+    polyak: float = 0.005
+    """The share of the online network in the target network after each update."""
+
+    def __post_init__(self) -> None:
+        """Reject what is out of range."""
+        for name in ("first_rate", "last_rate", "epsilon", "gradient_limit", "huber_delta"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value > 0):
+                raise ValueError(f"{name} must be positive and finite, not {value!r}")
+        if self.warmup < 1:
+            raise ValueError(f"warmup must be at least 1, not {self.warmup!r}")
+        if not (math.isfinite(self.weight_decay) and self.weight_decay >= 0):
+            raise ValueError(f"weight_decay must not be negative, not {self.weight_decay!r}")
+        if not 0 < self.polyak <= 1:
+            raise ValueError(f"polyak must be above 0 and at most 1, not {self.polyak!r}")
+
+    def learning_rate(self, update: int) -> float:
+        """Return the rate of an update. The first one has the number 1."""
+        if update < 1:
+            raise ValueError(f"updates are counted from 1, not {update}")
+        if update >= self.warmup:
+            return self.last_rate
+        share = (update - 1) / (self.warmup - 1)
+        return self.first_rate + share * (self.last_rate - self.first_rate)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class TransitionBatch[Inputs]:
+    """``B`` moves, seen by those who made them, and ``N`` successors.
+
+    Successors exist for all rows that are not terminated, in the same order, and belong to
+    the player who is then to move. A truncated row has one too: the last observation before
+    the reset.
+    """
+
+    inputs: Inputs
+    legal: Tensor
+    """``[B, M]`` bool."""
+    action: Tensor
+    """``[B]`` int64: what was played, an index of ``legal``."""
+    reward: Tensor
+    """``[B]`` float: 1, 0, or -1 for the player who moved, and 0 unless terminated."""
+    terminated: Tensor
+    """``[B]`` bool: the game is over by its rules."""
+    truncated: Tensor
+    """``[B]`` bool: the game was cut off. That says nothing about its result."""
+    next_inputs: Inputs | None
+    """``None`` if all rows are terminated."""
+    next_legal: Tensor | None
+    """``[N, M']`` bool."""
+
+    def __post_init__(self) -> None:
+        """Raise ``ValueError`` if the parts contradict each other."""
+        rows = len(self.action)
+        if rows == 0:
+            raise ValueError("a batch needs at least one transition")
+        flat = (self.action, self.reward, self.terminated, self.truncated)
+        if any(tensor.shape != (rows,) for tensor in flat) or self.legal.shape[0] != rows:
+            shapes = [tuple(tensor.shape) for tensor in (self.legal, *flat)]
+            raise ValueError(f"the parts of a batch have different shapes: {shapes}")
+        if bool((self.terminated & self.truncated).any()):
+            raise ValueError("a transition cannot be both terminated and truncated")
+        width = self.legal.shape[1]
+        if bool(((self.action < 0) | (self.action >= width)).any()):
+            raise ValueError(f"an action is out of the range of {width} candidates")
+        if not bool(self.legal.gather(1, self.action[:, None]).all()):
+            raise ValueError("an action that was played is illegal")
+        if bool(((self.reward != 0) & ~self.terminated).any()):
+            raise ValueError("only the end of a game has rewards")
+        if not bool(((self.reward == 0) | (self.reward.abs() == 1)).all()):
+            raise ValueError("a reward must be -1, 0, or 1")
+        live = int((~self.terminated).sum())
+        found = 0 if self.next_legal is None else len(self.next_legal)
+        if live and (self.next_inputs is None or self.next_legal is None):
+            raise ValueError(f"{live} rows need a successor")
+        if live != found or (not live and self.next_inputs is not None):
+            raise ValueError(f"there are {live} live rows but {found} successors")
+
+
+@dataclass(frozen=True, eq=False)
+class Evaluation:
+    """What a batch says about the online network, before anything changes."""
+
+    loss: float
+    predictions: Tensor
+    """``[B]``: the values of what was played."""
+    targets: Tensor
+    """``[B]``."""
+    clamped: int
+    """How many targets were beyond a win or a loss."""
+    state_values: Tensor
+    """``[B]``: the mean of all legal values, which is V of the dueling head."""
+
+
+@dataclass(frozen=True)
+class Step:
+    """What the optimizer did."""
+
+    update: int
+    """The number of this update, from 1."""
+    learning_rate: float
+    gradient_norm: float
+    """The norm of all gradients before clipping."""
+
+
+@dataclass(frozen=True, eq=False)
+class UpdateReport(Evaluation, Step):
+    """Both parts of an update."""
+
+
+class Learner[Inputs]:
+    """Trains one network from transitions, whoever chose the moves.
+
+    Both networks belong to this learner and are used for both players. A batch with numbers
+    that are not finite raises ``NonfiniteError`` before the optimizer runs and changes
+    nothing. If the step itself breaks a number or is interrupted, the state is unknown, and
+    every later use raises ``LearnerInvalidError``.
+    """
+
+    def __init__(self, online: nn.Module, config: LearnerConfig | None = None) -> None:
+        """Train a network, which is not copied. Move it to its device before."""
+        self.config = config or LearnerConfig()
+        self.updates = 0
+        """The number of successful updates."""
+        self._damage: str | None = None
+        self._online = online
+        self._target = copy.deepcopy(online).requires_grad_(False)
+        self._trainable = {
+            name: parameter
+            for name, parameter in online.named_parameters()
+            if parameter.requires_grad
+        }
+        self.optimizer = torch.optim.AdamW(
+            self._trainable.values(),
+            lr=self.config.learning_rate(1),
+            betas=self.config.betas,
+            eps=self.config.epsilon,
+            weight_decay=self.config.weight_decay,
+        )
+
+    @property
+    def online(self) -> nn.Module:
+        """The network that learns."""
+        self._require_valid()
+        return self._online
+
+    @property
+    def target(self) -> nn.Module:
+        """The network that follows slowly and provides values for targets."""
+        self._require_valid()
+        return self._target
+
+    def update(self, batch: TransitionBatch[Inputs]) -> UpdateReport:
+        """Learn from one batch."""
+        found = self.compute_gradients(batch)
+        step = self.apply_gradients()
+        return UpdateReport(
+            update=step.update,
+            learning_rate=step.learning_rate,
+            gradient_norm=step.gradient_norm,
+            loss=found.loss,
+            predictions=found.predictions,
+            targets=found.targets,
+            clamped=found.clamped,
+            state_values=found.state_values,
+        )
+
+    def compute_gradients(self, batch: TransitionBatch[Inputs]) -> Evaluation:
+        """Compute the loss and its gradients, which replace earlier ones."""
+        self._require_valid()
+        self._clear_gradients()
+        following = self._following(batch)
+        targets = negamax_targets(batch.reward, batch.terminated, batch.truncated, following)
+        q = self._online(batch.inputs)
+        predictions = q.gather(1, batch.action[:, None])[:, 0]
+        loss = functional.huber_loss(predictions, targets, delta=self.config.huber_delta)
+        if not math.isfinite(value := loss.item()):
+            raise NonfiniteError(f"the loss is {value}")
+        loss.backward()  # type: ignore[no-untyped-call]
+        legal_sum = q.detach().masked_fill(~batch.legal, 0).sum(dim=1)
+        return Evaluation(
+            loss=value,
+            predictions=predictions.detach(),
+            targets=targets,
+            clamped=int((following.abs() > 1).sum()),
+            state_values=legal_sum / batch.legal.sum(dim=1),
+        )
+
+    def apply_gradients(self, gradients: Mapping[str, Tensor] | None = None) -> Step:
+        """Clip the gradients, step, and let the target network follow.
+
+        Uses the gradients of the last ``compute_gradients``, once. Others can be given by the
+        names of all trainable parameters, to compare the steps of two devices for exactly the
+        same gradients.
+        """
+        self._require_valid()
+        if gradients is not None:
+            self._inject(gradients)
+        found = [p.grad for p in self._trainable.values() if p.grad is not None]
+        if not found:
+            raise RuntimeError("there are no gradients; compute them first")
+        total = nn.utils.get_total_norm(found)
+        if not math.isfinite(norm := total.item()):
+            self._clear_gradients()
+            raise NonfiniteError(f"the norm of the gradients is {norm}")
+        rate = self.config.learning_rate(self.updates + 1)
+        for group in self.optimizer.param_groups:
+            group["lr"] = rate
+        nn.utils.clip_grads_with_norm_(self._trainable.values(), self.config.gradient_limit, total)
+
+        # Until everything has changed and is known to be finite, any error or interruption
+        # leaves a state that must not be used.
+        self._damage = "a step was interrupted"
+        self.optimizer.step()
+        self._require_finite_state()
+        self._follow()
+        self._clear_gradients()
+        self.updates += 1
+        self._damage = None
+        return Step(update=self.updates, learning_rate=rate, gradient_norm=norm)
+
+    def _require_valid(self) -> None:
+        if self._damage is not None:
+            raise LearnerInvalidError(f"this learner cannot be used any more: {self._damage}")
+
+    def _clear_gradients(self) -> None:
+        self.optimizer.zero_grad(set_to_none=True)
+
+    @torch.no_grad()
+    def _following(self, batch: TransitionBatch[Inputs]) -> Tensor:
+        """Return the values of all successors, for those who are to move there."""
+        if batch.next_inputs is None or batch.next_legal is None:
+            return batch.reward.new_zeros(0)
+        online, target = self._online(batch.next_inputs), self._target(batch.next_inputs)
+        return select_values(online, target, batch.next_legal)
+
+    def _inject(self, gradients: Mapping[str, Tensor]) -> None:
+        if gradients.keys() != self._trainable.keys():
+            names = sorted(gradients.keys() ^ self._trainable.keys())
+            raise ValueError(f"unknown or missing gradients: {names}")
+        for name, parameter in self._trainable.items():
+            if gradients[name].shape != parameter.shape:
+                raise ValueError(f"the gradient of {name} has the wrong shape")
+        for name, parameter in self._trainable.items():
+            parameter.grad = gradients[name].to(parameter, copy=True)
+
+    def _require_finite_state(self) -> None:
+        tensors: list[Tensor] = list(self._trainable.values())
+        for state in self.optimizer.state.values():
+            tensors += [value for value in state.values() if isinstance(value, Tensor)]
+        # AdamW counts its steps on the CPU, whatever the device of the parameters is.
+        checks = [tensor.detach().isfinite().all() for tensor in tensors]
+        for device in {check.device for check in checks}:
+            if not bool(torch.stack([c for c in checks if c.device == device]).all()):
+                self._damage = "parameters or moments were not finite after the step"
+                raise NonfiniteError(self._damage)
+
+    @torch.no_grad()
+    def _follow(self) -> None:
+        """Move the target network by a small share, and copy what only counts."""
+        share = self.config.polyak
+        source = self._online.state_dict(keep_vars=True)
+        for name, old in self._target.state_dict(keep_vars=True).items():
+            new = source[name]
+            if old.is_floating_point():
+                old.mul_(1 - share).add_(new, alpha=share)
+            else:
+                old.copy_(new)
