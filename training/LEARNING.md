@@ -189,8 +189,8 @@ rounding can turn its step around although nothing is wrong. Therefore the progr
 | Steps, target network | pass, 9.5e-5 | pass, 9.5e-5 | pass, 9.5e-5 |
 | Steps, moments | pass, 1.3e-7 | pass, 1.6e-7 | pass, 1.4e-7 |
 
-**The owner of the repository ran the checks on the physical Mac** and reported the results, with
-PyTorch 2.16.0 and without any workaround for biases. `device_check.py` passed there with a
+**The owner of the repository ran the checks on the physical Mac**, an Apple M5 with 16 GB of
+unified memory, and reported the results, with PyTorch 2.16.0 and without any workaround for biases. `device_check.py` passed there with a
 difference of 0 in the loss and 1.7e-6 in the gradients, and `model_check.py` passed for all seven
 networks on both ways to the device, with at most 1.5% of what is allowed. Tic-tac-toe gave the
 shares of optimal moves in the table above. The virtual Mac fails because of the defect that is
@@ -204,8 +204,11 @@ there was neither MPS nor CUDA.
 accepted if another action had been played. The learner now rejects such a batch. Later,
 failures, buffers, shared tensors, and marks were changed as described above. Finite batches are
 computed as before: 30 updates of a network with two blocks, and 600 of tic-tac-toe, give bitwise the
-same networks and moments as commit `8046b90`, on the CPU with one thread. The physical checks have
-**not been repeated** since these changes. To repeat them:
+same networks and moments as commit `8046b90`, on the CPU with one thread.
+
+**After all of these changes**, for commit `da2fd72`, the owner repeated the validation of `mps` on the
+same physical Mac with PyTorch 2.16.0, and it passed. The numbers in the table are from the first run.
+To repeat the check of the learner:
 
 ```sh
 uv run --locked python examples/learner_check.py --require mps
@@ -223,7 +226,7 @@ uv run --locked python benchmarks/learner_bench.py --device mps --batch 64
 
 ### Physical Mac
 
-Measured and reported by the owner, before the fix above:
+Apple M5 with 16 GB of unified memory, measured and reported by the owner, before the fix above:
 
 | Device | B | Batch to device | Targets, loss, gradients | Clipping, AdamW, checks, target network | All | Peak resident MiB |
 |---|---:|---:|---:|---:|---:|---:|

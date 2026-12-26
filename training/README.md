@@ -366,7 +366,7 @@ indices must be equal, and scaled relations may differ by 1e-6.
 
 | Machine | `nn.Linear` as it is | Biases added separately |
 |---|---|---|
-| **Physical** M4 Pro | **all seven networks pass**, at most 1.4% of what is allowed | not needed |
+| **Physical** Apple M5, 16 GB | **all seven networks pass**, at most 1.4% of what is allowed | not needed |
 | Virtual M4 Pro | fails, because the bias is ignored | all seven pass, at most 1.5% |
 
 The physical result was reported by the owner of the repository, who ran the check there. The
