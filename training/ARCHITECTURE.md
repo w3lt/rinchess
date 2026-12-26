@@ -29,7 +29,7 @@ Observation ── prepare ──> ModelInputs ──> encoders ──> L blocks
 | `backbone` | one block, the global tokens, and the baseline A0 |
 | `decoder` | actions, both decoders, both heads, greedy selection |
 | `network` | the complete network and the factory |
-| `ablations`, `diagnostics`, `storage` | comparisons, sizes of activations and gradients, files |
+| `ablations`, `diagnostics`, `storage`, `validity` | comparisons, sizes of activations and gradients, files, marks on networks in an unknown state |
 
 ## Symbols
 

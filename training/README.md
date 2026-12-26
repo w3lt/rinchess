@@ -247,7 +247,8 @@ print(mean_by_color(report.state_values, transitions.side))
 
 Always evaluate the `Agent` and not its network, so that it sees the same in training and in
 play. `save_agent` and `load_agent` keep the input policy. [LEARNING.md](LEARNING.md) defines
-the targets, the order of an update, and what makes a learner invalid.
+the targets, the order of an update, and what makes a learner invalid. If a step fails, every
+`Agent` with this network raises `InvalidNetworkError`, so give a player its own copy.
 
 ## Starting positions
 

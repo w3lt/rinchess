@@ -84,26 +84,71 @@ each action with the five numbers that were recorded for it.
 | Largest norm of all gradients | 1 |
 | Target network | `0.995 · target + 0.005 · online` after each step; buffers of integers are copied |
 
-1. Clear the gradients and compute targets, loss, and gradients.
-2. Measure the norm, set the rate, clip.
-3. Step, and check that all parameters and moments are finite.
-4. Move the target network and count the update.
+1. Forget earlier gradients, copy the buffers, and compute targets, loss, and gradients.
+2. Measure the norm and clip.
+3. Mark both networks as invalid, set the rate, and step.
+4. Check that all parameters and moments are finite, move the target network, and count the update.
+5. Remove the marks.
 
 | What breaks | Error | The learner afterwards |
 |---|---|---|
 | a legal value of a current state or a successor, the loss, or a gradient | `NonfiniteError` | unchanged, without gradients |
+| anything is interrupted or raises before the marks | the original error | unchanged, without gradients |
 | a parameter or a moment in the step | `NonfiniteError` | invalid |
 | the step is interrupted or raises | the original error | invalid |
 
-An invalid learner raises `LearnerInvalidError` on every use, also when its networks are read.
-There is no way back: it has to be created again. Restoring a stored state belongs to IV-C.4.
+`compute_gradients` and `apply_gradients` are the two halves of `update`. Only a computation that
+was completed can be applied, and only once. A new computation, an error, an interruption, and any
+call of `apply_gradients` use it up. `apply_gradients(gradients)` takes other gradients instead, to
+compare devices. The learner does not notice if somebody else changes `.grad` between the halves.
+
+## Networks and ownership
+
+The learner does not copy the network that it trains. It changes it in place, so everybody who holds
+it sees each update. While it learns, only the learner may change the parameters.
+
+A step that fails or is interrupted leaves a mixture of old and new numbers, which can be finite and
+look reasonable. Therefore the learner marks **all modules of both networks** before a step and
+removes the marks when everything is done. If the step fails, the marks stay. What finds a mark:
+
+| Refused, also for references from before the step | Error |
+|---|---|
+| calling or evaluating an `Agent` that contains the network, also a second or a new one | `InvalidNetworkError` |
+| `save_agent`, `save_model`, `Agent.state_dict` | `InvalidNetworkError` |
+| a new learner for the network | `InvalidNetworkError` |
+| every use of this learner, or of another one with the same network | `LearnerInvalidError` |
+
+There is no way back, also not by `load_state_dict`: create a new network, or load a file. Restoring
+a learner belongs to IV-C.4. Copies (`deepcopy`) and files from before the step are independent
+and stay usable. Copies of an invalid network are invalid too.
+
+**What cannot be guaranteed.** Python cannot take a reference back, and PyTorch is not changed for
+this. A mark only works where somebody looks for it. These are not stopped:
+
+- calling a `QNetwork` or any other `nn.Module` directly, such as `agent.network(inputs)`,
+- reading parameters, or `state_dict` of anything but an agent, such as `agent.network.state_dict()`,
+- tensors, and copies made by hand, that somebody took during the step,
+- other threads that began to evaluate before the step. During a step, new calls of an agent are
+  refused, but this is no lock: actors need a copy of their own.
+
+**Buffers.** A forward pass may change registered buffers, as batch normalization does. If the batch
+is rejected, or its gradients are, the learner puts the same tensors back with their old numbers. It
+copies only buffers and never parameters: 0.4 MiB for both networks of `tiny`, which have one constant
+buffer each. Noticing changes by the version counters of PyTorch would avoid the copies, but batch
+normalization changes its means and variances without them. Not supported, and not noticed, are
+forward passes that change parameters, register new buffers, or keep a state in other attributes.
+Random numbers that were drawn, for example by dropout, are not taken back.
+
+**Shared tensors.** A parameter or buffer with several names is trained and followed once. Different
+tensors that overlap in memory are not recognized.
 
 ## Verification
 
 | Subject | Evidence |
 |---|---|
 | Targets | six exact fixtures, and 500 random rows against a loop, also on `mps` |
-| Deliberate errors | copies of the real source with one error each must fail the fixtures meant for it: missing sign, maximum of the target network, values of the online network, visible padding, cutoffs as draws, no clamping, no rewards; and for updates the schedule, both Polyak weights, the reported norm, and the check of values that were not played |
+| Deliberate errors | copies of the real source with one error each must fail the fixtures meant for it: missing sign, maximum of the target network, values of the online network, visible padding, cutoffs as draws, no clamping, no rewards; and for updates the schedule, both Polyak weights, the reported norm, the check of values that were not played, tensors with two names, gradients from elsewhere, buffers, and marks that are missing or stay |
+| Failures | interruptions before, in, and after the backward pass, while clipping, and in the step; afterwards the learner continues bit for bit like one that never saw the batch, or everything is refused |
 | AdamW, clipping, Polyak | the formulas in FP64, with and without clipping |
 | Forced wins and draws | backward induction; a result moves exactly one ply for each sweep |
 | Trap | a move that worked in 20 of 21 games but loses to one reply; the learner prefers the certain draw |
@@ -155,8 +200,11 @@ the fix, with Python 3.12.16 and PyTorch 2.16.0 for the CPU: 126 passed and 4 we
 there was neither MPS nor CUDA.
 
 **The fix.** That review found that NaN or infinity in a legal value of the current state was
-accepted if another action had been played. The learner now rejects such a batch. Finite batches
-are computed as before, but the physical checks have not been repeated since. To repeat them:
+accepted if another action had been played. The learner now rejects such a batch. Later,
+failures, buffers, shared tensors, and marks were changed as described above. Finite batches are
+computed as before: 30 updates of a network with two blocks, and 600 of tic-tac-toe, give bitwise the
+same networks and moments as commit `8046b90`, on the CPU with one thread. The physical checks have
+**not been repeated** since these changes. To repeat them:
 
 ```sh
 uv run --locked python examples/learner_check.py --require mps
@@ -204,6 +252,18 @@ be half as many updates for the same number of transitions. That has not been ex
 
 The additional check costs nothing that can be seen here.
 
+The later changes were compared with commit `8046b90` in one process, in random order and with the
+old learner twice, to see the noise. Medians of the paired differences in ms, on the virtual Mac:
+
+| Part | CPU, new − old | CPU, old − old | `mps`, new − old | `mps`, old − old |
+|---|---:|---:|---:|---:|
+| `compute_gradients`, about 480 and 235 | +3.7 | +1.9 | −2.6 | −4.0 |
+| `apply_gradients`, about 21 and 57 | +0.7 | +0.6 | +2.2 | +0.3 |
+
+The differences are within the noise. Measured alone, copying the buffers takes 0.4 ms on the CPU
+and 0.6 ms on `mps`, and setting, removing, and looking for marks 0.1 ms. That is 0.1% to 0.3% of
+an update.
+
 ## Limits
 
 - Nothing shows that this learns chess. Results are rare in random games, and one-step targets
@@ -215,10 +275,4 @@ The additional check costs nothing that can be seen here.
   belongs to IV-C.4.
 - Weight decay also applies to biases, normalization, and embeddings. That is a pilot value.
 - CUDA is untested.
-- `Learner` accepts any network, but some promises only hold for networks like those of chess, which
-  change nothing in `forward` and share no parameters. Buffers that `forward` changes are not
-  restored when a batch is rejected, and a tensor with two names in the state follows twice as fast
-  in the target network.
-- Only the learner becomes invalid. A caller who kept the network can still evaluate or save it.
-- If `compute_gradients` is interrupted after the backward pass and the error is caught,
-  `apply_gradients` still accepts these gradients. `update` always computes them again.
+- `Learner` accepts any `nn.Module` within the limits of [Networks and ownership](#networks-and-ownership).
