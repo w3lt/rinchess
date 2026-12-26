@@ -664,6 +664,95 @@ def test_injected_gradients_replace_computed_ones() -> None:
     assert_nothing_to_apply(trained)
 
 
+# Networks that change their buffers
+
+
+class Stateful(Small):
+    """Changes buffers in every forward pass: in place, by replacement, and in PyTorch."""
+
+    seen: Tensor
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.norm = nn.BatchNorm1d(4)
+        self.register_buffer("seen", torch.zeros(1))
+
+    def forward(self, inputs: Tensor) -> Tensor:
+        """Return ``[B, 3]``."""
+        self.count += 1
+        self.seen = self.seen + inputs.detach().sum()
+        return super().forward(self.norm(inputs))
+
+
+FAILURES = ["current", "successor", "gradient", "interruption", "interruption of the clipping"]
+
+
+@pytest.mark.parametrize("which", FAILURES)
+def test_rejected_batches_leave_the_buffers_as_they_were(
+    which: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trained, fresh = make(network=Stateful()), make(network=Stateful())
+    for one in (trained, fresh):
+        one.update(batch(1))
+    assert trained.online.get_buffer("count").item() > 0
+    before = values(trained.online), values(trained.target)
+    buffers = [id(b) for net in (trained.online, trained.target) for b in net.buffers()]
+
+    data, hooks = batch(), []
+    with monkeypatch.context() as patch:
+        if which == "current":
+            hooks.append(replace_values(trained.online, torch.ones(16, 3).bool(), math.nan))
+        elif which == "successor":
+            hooks.append(replace_values(trained.target, torch.ones(12, 3).bool(), math.nan))
+        elif which == "gradient":
+            weight = trained.online.get_parameter("net.0.weight")
+            hooks.append(weight.register_hook(lambda gradient: gradient * math.nan))  # type: ignore[no-untyped-call]
+        elif which == "interruption":
+            patch.setattr(learner, "Evaluation", interrupt)
+        else:
+            patch.setattr(nn.utils, "clip_grads_with_norm_", interrupt)
+        with pytest.raises((NonfiniteError, KeyboardInterrupt)):
+            trained.update(data)
+    for hook in hooks:
+        hook.remove()
+
+    assert same(before[0], values(trained.online))
+    assert same(before[1], values(trained.target))
+    assert buffers == [id(b) for net in (trained.online, trained.target) for b in net.buffers()]
+    for one in (trained, fresh):
+        one.update(data)
+    assert same(values(trained.online), values(fresh.online))
+    assert same(values(trained.target), values(fresh.target))
+
+
+def rejected_buffers(module: ModuleType) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
+    """Return the state of the online network before and after a rejected gradient."""
+    trained = module.Learner(Stateful())
+    before = values(trained.online)
+    trained.compute_gradients(batch())
+    trained.online.get_parameter("net.0.weight").grad.fill_(math.nan)
+    with pytest.raises(NonfiniteError):
+        trained.apply_gradients()
+    return before, values(trained.online)
+
+
+def check_buffers(module: ModuleType) -> None:
+    assert same(*rejected_buffers(module))
+
+
+def test_rejected_gradients_restore_the_buffers_from_before_the_computation() -> None:
+    check_buffers(learner)
+
+
+def test_accepted_batches_keep_what_the_forward_pass_changed() -> None:
+    trained = make(network=Stateful())
+    trained.update(batch())
+    # Successors and current states, and the target network copies what counts.
+    assert trained.online.get_buffer("count").item() == 2
+    assert trained.target.get_buffer("count").item() == 2
+    assert trained.online.get_buffer("norm.num_batches_tracked").item() == 2
+
+
 # Deliberate errors
 
 
@@ -730,9 +819,10 @@ LEARNER_MUTANTS: dict[str, tuple[str, str, Callable[[ModuleType], None]]] = {
         "old.mul_(1 - share).add_(new, alpha=share)", "pass", check_arithmetic,
     ),
     "any gradients can be applied": (
-        "elif not is_complete:", "elif all(p.grad is None for p in self._trainable.values()):",
+        "elif pending is None:", "elif all(p.grad is None for p in self._trainable.values()):",
         check_residual,
     ),
+    "buffers are not restored": ("tensor.copy_(saved)", "pass", check_buffers),
     "tensors with two names follow twice": ("id(old): ", "name: ", check_tied),
     "the clipped norm is reported": (
         "gradient_norm=norm", "gradient_norm=min(norm, 1.0)", check_arithmetic,

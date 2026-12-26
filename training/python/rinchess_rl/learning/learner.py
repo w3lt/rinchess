@@ -155,6 +155,28 @@ class UpdateReport(Evaluation, Step):
     """Both parts of an update."""
 
 
+class _Buffers:
+    """The buffers of some networks at one moment, to undo what forward passes do to them.
+
+    Parameters are not copied, because no supported network changes them in a forward pass.
+    """
+
+    def __init__(self, *networks: nn.Module) -> None:
+        self._saved = [
+            (network.get_submodule(path.rpartition(".")[0]), path.rpartition(".")[2], tensor)
+            for network in networks
+            for path, tensor in network.named_buffers(remove_duplicate=False)
+        ]
+        self._copies = [tensor.clone() for _, _, tensor in self._saved]
+
+    @torch.no_grad()
+    def restore(self) -> None:
+        """Put the same tensors back, with their old numbers."""
+        for (owner, name, tensor), saved in zip(self._saved, self._copies, strict=True):
+            tensor.copy_(saved)
+            setattr(owner, name, tensor)
+
+
 class Learner[Inputs]:
     """Trains one network from transitions, whoever chose the moves.
 
@@ -170,8 +192,9 @@ class Learner[Inputs]:
         self.updates = 0
         """The number of successful updates."""
         self._damage: str | None = None
-        self._is_complete = False
-        """Whether the gradients are those of a finished computation and were not used yet."""
+        self._pending: _Buffers | None = None
+        """There are gradients of a completed computation that were not used yet. These are the
+        buffers from before it."""
         self._online = online
         self._target = copy.deepcopy(online).requires_grad_(False)
         self._trainable = {
@@ -205,7 +228,7 @@ class Learner[Inputs]:
             found = self.compute_gradients(batch)
             step = self.apply_gradients()
         except BaseException:
-            self._discard()
+            self._reject(self._pending)
             raise
         return UpdateReport(
             update=step.update,
@@ -221,15 +244,17 @@ class Learner[Inputs]:
     def compute_gradients(self, batch: TransitionBatch[Inputs]) -> Evaluation:
         """Compute the loss and its gradients, which replace earlier ones.
 
-        If this fails or is interrupted, there is nothing that could be applied.
+        If this fails or is interrupted, there is nothing that could be applied, and the buffers
+        of both networks are as before.
         """
         self._require_valid()
         self._discard()
+        buffers = _Buffers(self._online, self._target)
         try:
             found = self._evaluate(batch)
-            self._is_complete = True
+            self._pending = buffers
         except BaseException:
-            self._discard()
+            self._reject(buffers)
             raise
         return found
 
@@ -262,11 +287,11 @@ class Learner[Inputs]:
         are used up.
         """
         self._require_valid()
-        is_complete, self._is_complete = self._is_complete, False
+        pending, self._pending = self._pending, None
         try:
             if gradients is not None:
                 self._inject(gradients)
-            elif not is_complete:
+            elif pending is None:
                 raise RuntimeError("there are no completed gradients; compute them first")
             total = nn.utils.get_total_norm(
                 [p.grad for p in self._trainable.values() if p.grad is not None]
@@ -276,7 +301,7 @@ class Learner[Inputs]:
             limit = self.config.gradient_limit
             nn.utils.clip_grads_with_norm_(self._trainable.values(), limit, total)
         except BaseException:
-            self._discard()
+            self._reject(pending)
             raise
 
         # Until everything has changed and is known to be finite, any error or interruption
@@ -299,8 +324,16 @@ class Learner[Inputs]:
 
     def _discard(self) -> None:
         """Forget all gradients, so that nothing can be applied."""
-        self._is_complete = False
+        self._pending = None
         self.optimizer.zero_grad(set_to_none=True)
+
+    def _reject(self, buffers: _Buffers | None) -> None:
+        """Forget all gradients and what the forward passes did to buffers."""
+        self._discard()
+        if buffers is not None:
+            self._damage = "restoring the buffers was interrupted"
+            buffers.restore()
+            self._damage = None
 
     @torch.no_grad()
     def _following(self, batch: TransitionBatch[Inputs]) -> Tensor:
