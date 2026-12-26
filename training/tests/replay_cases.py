@@ -79,3 +79,48 @@ def assert_same_rows(found: ChessTransitions, expected: ChessTransitions, label:
 def names(episodes: Sequence[Episode]) -> list[str]:
     """Return the identities as text."""
     return [str(episode.id) for episode in episodes]
+
+
+WAITING = [
+    ("a2a3", "a7a6"), ("a3a4", "a6a5"), ("b2b3", "b7b6"), ("c2c3", "c7c6"),
+    ("b1a3", "b8a6"), ("a3b1", "a6b8"), ("b1a3", "b8a6"), ("a3b1", "a6b8"),
+]  # fmt: skip
+
+
+def mate_in(plies: int) -> str:
+    """Return a game from the initial position that ends with mate after 4 to 21 plies."""
+    waiting = WAITING[: (plies - 4) // 2]
+    if plies % 2 == 0:
+        moves = [*waiting, ("f2f3", "e7e5"), ("g2g4", "d8h4")]
+    else:
+        moves = [*waiting, ("e2e4", "f7f6"), ("d2d3", "g7g5"), ("d1h5", "")]
+    line = " ".join(" ".join(pair) for pair in moves).split()
+    assert len(line) == plies
+    return " ".join(line)
+
+
+def game(
+    plies: int, pair: tuple[str, str] = PAIR, generation: int = 1, ordinal: int = 0, leg: int = 0
+) -> Episode:
+    """Return a complete game of exactly this length."""
+    start = planned(pair=pair, generation=generation, ordinal=ordinal)
+    return play(start, mate_in(plies), leg=leg)
+
+
+class Script:
+    """Returns given numbers instead of random ones, and checks every bound."""
+
+    def __init__(self, expected: Iterable[tuple[int, int]]) -> None:
+        """Expect these exclusive upper bounds and return the numbers next to them."""
+        self.expected = list(expected)
+
+    def below(self, bound: int) -> int:
+        """Return the next number."""
+        wanted, value = self.expected.pop(0)
+        assert bound == wanted
+        assert value < bound
+        return value
+
+    def unit(self) -> float:
+        """Fail, because no script contains fractions."""
+        raise AssertionError("a fraction was not expected")
