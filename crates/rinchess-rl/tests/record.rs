@@ -8,6 +8,8 @@ use rinchess_rl::rng::Rng;
 use rinchess_rl::vector::{NO_ACTION, ObservationBatch, StepBatch, VectorConfig, VectorEnv};
 
 const KNIGHTS: &str = "g1f3 g8f6 f3g1 f6g8";
+/// More moves than an observation shows, without a repetition.
+const LONG: &str = "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d3 d7d6 e1g1 e8g8";
 
 fn rules(draw_policy: DrawPolicy, max_plies: u32) -> EpisodeRules {
     EpisodeRules {
@@ -166,7 +168,7 @@ fn every_ply_of_random_games_is_what_the_environment_showed() {
             for history in [1, 4, 8] {
                 let rules = rules(policy, 90);
                 let mut env = live(rules, perspective, history);
-                let games: Vec<_> = ["", "e2e4", "e2e4 a7a6 e4e5 d7d5", KNIGHTS]
+                let games: Vec<_> = ["", "e2e4", "e2e4 a7a6 e4e5 d7d5", LONG]
                     .iter()
                     .enumerate()
                     .map(|(game, moves)| {
