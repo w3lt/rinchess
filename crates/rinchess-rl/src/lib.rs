@@ -37,6 +37,8 @@
 //! - [`relations`] computes features of pairs of squares.
 //! - [`vector`] runs many episodes at once.
 //! - [`dataset`] stores and samples the starts of episodes.
+//! - [`record`] stores played episodes compactly and rebuilds their transitions.
+//! - [`starts`] generates starts from random and from played games.
 //!
 //! `ARCHITECTURE.md` next to this crate contains the tensor and dataset
 //! contracts and explains the design.
@@ -45,8 +47,10 @@ pub mod dataset;
 pub mod digest;
 pub mod encode;
 pub mod episode;
+pub mod record;
 pub mod relations;
 pub mod rng;
+pub mod starts;
 pub mod vector;
 
 /// Compiles and runs the examples in the architecture document.
