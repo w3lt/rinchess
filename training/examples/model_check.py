@@ -4,6 +4,9 @@ Compares the values of all actions and all gradients, with equal parameters and 
 the presets and for variants that switch parts off. The biases are not zero, as they are in
 a new network: otherwise a device that ignores them would pass.
 
+The inputs reach the device in two ways: prepared on the CPU and then moved, or prepared on
+the device, as in training. The tensors of both are compared, and the networks use both.
+
 If the device is known to ignore the bias of ``nn.Linear``, the comparison is repeated with
 layers that add it separately, to find out whether anything else is wrong. That does not
 make the device usable, so the program fails in any case.
@@ -12,7 +15,7 @@ make the device usable, so the program fails in any case.
 import argparse
 import copy
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from types import MethodType
 
 import device_check  # Also forbids moving operations to the CPU silently.
@@ -34,6 +37,12 @@ from torch.nn import functional
 ABSOLUTE = 1e-4
 RELATIVE = 1e-3
 """A number may differ by ``ABSOLUTE + RELATIVE * abs(expected)``."""
+
+INPUT_TOLERANCE = 1e-6
+"""Allowed difference of scaled relations, which are at most 1. All else must be equal."""
+
+PATHS = ("inputs moved", "inputs prepared there")
+"""How inputs reach a device."""
 
 CONFIGS: dict[str, ModelConfig] = {
     "tiny": preset("tiny"),
@@ -134,19 +143,63 @@ def difference(found: Tensor, expected: Tensor) -> tuple[float, float]:
     return distance.max().item(), (distance / allowed).max().item()
 
 
-def compare(config: ModelConfig, device: torch.device, is_separate: bool = False) -> Difference:
-    """Compare a device with the CPU."""
+def input_errors(found: ModelInputs, expected: ModelInputs, device: torch.device) -> list[str]:
+    """Describe every tensor on a device that differs from the one that the CPU prepared.
+
+    Codes, numbers of squares and pieces, and masks must be equal, and so must all types and
+    shapes. Only relations, which are divided on the device, may differ by rounding.
+    """
+    errors = []
+    for name in (field.name for field in fields(ModelInputs)):
+        one, two = getattr(found, name), getattr(expected, name)
+        if one is None or two is None:
+            if one is not two:
+                errors.append(f"{name} exists only in one")
+            continue
+        if one.device.type != device.type:
+            errors.append(f"{name} is on {one.device}")
+        if (one.dtype, one.shape) != (two.dtype, two.shape):
+            errors.append(f"{name} is {one.dtype} {[*one.shape]}, not {two.dtype} {[*two.shape]}")
+            continue
+        one, two = one.cpu(), two.cpu()
+        if not one.is_floating_point():
+            if count := int((one != two).sum()):
+                errors.append(f"{name} differs in {count} of {one.numel()} elements")
+        elif not (torch.isfinite(one).all() and torch.isfinite(two).all()):
+            errors.append(f"{name} is not finite")
+        elif (largest := (one - two).abs().max().item()) > INPUT_TOLERANCE:
+            errors.append(f"{name} differs by {largest:.1e}")
+    return errors
+
+
+def compare_inputs(config: ModelConfig, device: torch.device) -> list[str]:
+    """Prepare the same boards on a device and on the CPU, and describe all differences."""
+    observation = example_observation()
+    expected = prepare(observation, config, perspective="actor")
+    found = prepare(observation, config, device, perspective="actor")
+    return input_errors(found, expected, device)
+
+
+def compare(
+    config: ModelConfig, device: torch.device, is_separate: bool = False
+) -> dict[str, Difference]:
+    """Compare a device with the CPU, for each of ``PATHS``."""
     model = example_model(config)
-    inputs = prepare(example_observation(), config, perspective="actor")
+    observation = example_observation()
+    inputs = prepare(observation, config, perspective="actor")
     expected_q, expected = results(model, inputs, torch.device("cpu"))
-    q, gradients = results(model, inputs, device, is_separate)
-    values = difference(q, expected_q)
-    others = [difference(gradients[name], expected[name]) for name in expected]
-    return Difference(
-        values=values[0],
-        gradients=max(absolute for absolute, _ in others),
-        worst=max(share for _, share in [values, *others]),
-    )
+    paths = (inputs, prepare(observation, config, device, perspective="actor"))
+    found = {}
+    for path, prepared in zip(PATHS, paths, strict=True):
+        q, gradients = results(model, prepared, device, is_separate)
+        values = difference(q, expected_q)
+        others = [difference(gradients[name], expected[name]) for name in expected]
+        found[path] = Difference(
+            values=values[0],
+            gradients=max(absolute for absolute, _ in others),
+            worst=max(share for _, share in [values, *others]),
+        )
+    return found
 
 
 def ignores_bias(device: torch.device) -> bool:
@@ -170,13 +223,18 @@ def main() -> None:
         if has_defect:
             print(f"{device}: DEFECT: nn.Linear ignores its bias, see device_check.py")
         for name, config in CONFIGS.items():
-            found = compare(config, device)
-            print(f"{device}: {name}: {found}{'' if found.is_accepted else ': WRONG'}")
-            failed |= not found.is_accepted
-            if has_defect:
-                found = compare(config, device, is_separate=True)
+            errors = compare_inputs(config, device)
+            verdict = f"WRONG: {'; '.join(errors)}" if errors else "those of the CPU"
+            print(f"{device}: {name}: inputs prepared there are {verdict}")
+            failed |= bool(errors)
+            for path, found in compare(config, device).items():
+                print(f"{device}: {name}, {path}: {found}{'' if found.is_accepted else ': WRONG'}")
+                failed |= not found.is_accepted
+            if not has_defect:
+                continue
+            for path, found in compare(config, device, is_separate=True).items():
                 verdict = "nothing else is wrong" if found.is_accepted else "MORE IS WRONG"
-                print(f"{device}: {name}, bias added separately: {found}: {verdict}")
+                print(f"{device}: {name}, {path}, bias added separately: {found}: {verdict}")
         failed |= has_defect
     for kind in {"mps", "cuda"} - set(kinds):
         print(f"{kind}: untested, not available")

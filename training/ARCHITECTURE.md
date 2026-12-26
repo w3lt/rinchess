@@ -219,4 +219,5 @@ channels, or feedback to pairs without feedback.
   with K = 1, the queries and keys named above must instead stay within one unit of rounding
   of the complete gradient, be exactly zero with the plain (`MATH`) kernel, and not change any
   value when they are replaced by random numbers.
-- `examples/model_check.py` compares devices with the CPU.
+- `examples/model_check.py` compares devices with the CPU, with inputs that were moved there and
+  with inputs that were prepared there.

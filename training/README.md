@@ -325,11 +325,17 @@ pass: with `nn.Linear` as described above, a new `tiny` network differs by 1.5e-
 with other biases by 2.1. Where the defect is found, the check is repeated with biases that
 are added separately, to see whether anything else is wrong, and fails in any case.
 
+Inputs take two ways to the device: prepared on the CPU and then moved, or prepared there with
+`prepare(observation, config, device, ...)`, as in training. The program compares the values and
+gradients of both with the CPU. It also compares every prepared tensor: pieces, masks, and
+indices must be equal, and scaled relations may differ by 1e-6.
+
 Result on the virtual Mac described above, where the check fails as it should: with
 `nn.Linear`, values differ by up to 1.1 and gradients by up to 39. With biases added
-separately, the largest differences of all seven networks are 2.7e-6 for values and 5.8e-6 for
-gradients, at most 1.4% of what is allowed. So nothing but the known defect was found. **No Mac
-with a real GPU has been checked yet.**
+separately, the largest differences of all seven networks on both ways are 2.7e-6 for values and
+6.0e-6 for gradients, at most 1.5% of what is allowed. All tensors that `prepare` makes on `mps`
+are identical to those of the CPU. So nothing but the known defect was found. **No Mac with a real
+GPU has been checked yet.**
 
 ## Benchmarks
 
