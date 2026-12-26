@@ -132,7 +132,8 @@ one of these rows uniformly. Draws are independent and with replacement. `alpha`
 number from 0 (all games equally likely) to 1 (all rows equally likely, the default). Nothing is
 balanced by source, result, color, or value.
 
-Use a memory from one thread. `workers` limits the threads of the native code and changes no
+The configuration of a memory cannot change, because another capacity in the middle of a run would
+break the law of the reservoir. Use a memory from one thread. `workers` limits the threads of the native code and changes no
 result.
 
 ## Starts
@@ -162,6 +163,8 @@ them once with White and once with Black, after the same moves.
   proven mate, and the players are free to do something else.
 - If a source has nothing to offer, the ticket becomes a standard start and names the reason in
   `fallback`. Nothing is taken from other pairs, and the number of games is always the same.
+
+The planner needs the same run, seed, and rules as the memory, and rejects views of others.
 
 In the first generation there are no parents, so of 120 starts for four agents 72 are standard, 30
 random, and 18 capture-biased.

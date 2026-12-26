@@ -14,6 +14,9 @@ use rayon::prelude::*;
 use rinchess_core::{DrawClaim, Move, MoveList, Position};
 use std::fmt;
 
+/// The largest promotion in an [`ActionCode`].
+const QUEEN: u8 = 4;
+
 /// A move of either player without the position it belongs to, in 16 bits.
 ///
 /// Bits 0-5 are the origin and 6-11 the destination, both as absolute squares,
@@ -330,10 +333,13 @@ impl ActionCode {
     }
 
     /// Returns the move that was played, whose player sees the board reflected or
-    /// not, or `None` for claims.
+    /// not, or `None` for claims and impossible numbers.
     pub fn played(self, is_reflected: bool) -> Option<MoveCode> {
         let square = |square: u8| u16::from(if is_reflected { square ^ 56 } else { square });
-        let is_move = self.kind == KIND_PLAY && self.from < NO_SQUARE && self.to < NO_SQUARE;
+        let is_move = self.kind == KIND_PLAY
+            && self.from < NO_SQUARE
+            && self.to < NO_SQUARE
+            && self.promotion <= QUEEN;
         let promotion = u16::from(self.promotion) << 12;
         is_move.then(|| MoveCode(square(self.from) | square(self.to) << 6 | promotion))
     }

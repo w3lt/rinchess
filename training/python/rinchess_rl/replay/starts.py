@@ -86,6 +86,8 @@ class Planner:
         """Return the starts of one pair. They own their moves and do not need the view."""
         if view.generation != generation:
             raise ValueError(f"this view is for generation {view.generation}, not {generation}")
+        if view.origin not in (None, (self.run, self.seed, self.rules)):
+            raise ValueError("this view has other rules, another run, or another seed")
         parents = view.parents(pair)
         tickets = [source for source in Source for _ in range(self.config.quotas.get(source, 0))]
         random = stream(self.seed, "tickets", generation, *pair)

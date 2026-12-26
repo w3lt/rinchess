@@ -124,6 +124,19 @@ def test_both_legs_have_the_same_history_and_exchanged_colors() -> None:
         assert np.array_equal(array[::2], array[1::2]), name
 
 
+def test_a_view_of_another_run_is_an_error() -> None:
+    memory = ReplayMemory("test", PAIR, RULES, seed=0)
+    planner = Planner("test", RULES, seed=0)
+    assert len(planner.plan(PAIR, 0, memory.freeze(0))) == 20
+    for other in (
+        ReplayMemory("other", PAIR, RULES, seed=0),
+        ReplayMemory("test", PAIR, RULES, seed=1),
+        ReplayMemory("test", PAIR, replace(RULES, max_plies=41), seed=0),
+    ):
+        with pytest.raises(ValueError, match="other rules, another run, or another seed"):
+            planner.plan(PAIR, 0, other.freeze(0))
+
+
 def test_requests_that_do_not_fit_are_errors() -> None:
     planner = Planner("test", RULES, seed=0)
     with pytest.raises(ValueError, match="generation"):

@@ -516,6 +516,16 @@ def test_an_interruption_while_committing_changes_nothing(monkeypatch: pytest.Mo
     assert found.state() == control.state()
 
 
+def test_the_configuration_of_a_memory_is_fixed() -> None:
+    # Another capacity in the middle of a run would break the law of the reservoir, and a
+    # larger one would fill it with rows that do not exist.
+    found = memory(recent=4, historical=2)
+    fill(found, [20])
+    with pytest.raises(AttributeError):
+        found.config = ReplayConfig(recent_capacity=4, historical_capacity=30)  # type: ignore[misc]
+    assert found.config.historical_capacity == 2
+
+
 def test_the_state_is_plain_data() -> None:
     import json
 

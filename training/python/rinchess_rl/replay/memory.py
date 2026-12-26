@@ -182,8 +182,15 @@ class ParentView(Handle):
     are not among them.
     """
 
-    def __init__(self, generation: int, pools: Mapping[Pair, tuple[Episode, ...]]) -> None:
+    def __init__(
+        self,
+        generation: int,
+        pools: Mapping[Pair, tuple[Episode, ...]],
+        origin: tuple[str, int, GameRules] | None = None,
+    ) -> None:
         super().__init__()
+        self.origin = origin
+        """The run, the seed, and the rules of the memory. None if the view was made by hand."""
         self._games = tuple(itertools.chain.from_iterable(pools.values()))
         self._pools = pools
         self.generation = generation
@@ -258,7 +265,7 @@ class ReplayMemory:
         self.agents = tuple(sorted(agents))
         self.rules = rules
         self.seed = seed
-        self.config = config or ReplayConfig()
+        self._config = config or ReplayConfig()
         self.workers = workers
         members = {
             agent: Membership(Tier.empty(), Tier.empty(), stream(seed, "reservoir", agent).state)
@@ -267,6 +274,11 @@ class ReplayMemory:
         self._committed = _Committed(None, 0, members)
         self._samplers = {agent: _Sampler(stream(seed, "draws", agent)) for agent in self.agents}
         self._handles: weakref.WeakSet[Handle] = weakref.WeakSet()
+
+    @property
+    def config(self) -> ReplayConfig:
+        """What is retained, and how it is sampled. It cannot change during a run."""
+        return self._config
 
     @property
     def generation(self) -> int | None:
@@ -294,7 +306,8 @@ class ReplayMemory:
     def freeze(self, generation: int) -> ParentView:
         """Return the possible parents of the starts of a new generation."""
         self._require_new(generation)
-        view = ParentView(generation, {pair: self._parents(pair) for pair in self.pairs})
+        pools = {pair: self._parents(pair) for pair in self.pairs}
+        view = ParentView(generation, pools, origin=(self.run, self.seed, self.rules))
         self._handles.add(view)
         return view
 

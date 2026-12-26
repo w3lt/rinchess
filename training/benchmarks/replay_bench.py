@@ -186,11 +186,11 @@ def drawing(bench: Bench, memory: ReplayMemory) -> None:
     """Measure draws of identities only."""
     rows = {}
     for alpha in ALPHAS:
-        memory.config = replace(memory.config, alpha=alpha)
+        memory._config = replace(memory.config, alpha=alpha)  # Only draws depend on it.
         for batch in BATCHES:
             draw = partial(memory.draw, AGENTS[0], batch)
             rows[alpha, batch] = bench.time(draw, batch)
-    memory.config = replace(memory.config, alpha=1.0)
+    memory._config = replace(memory.config, alpha=1.0)
     bench.show("draw", "Drawing identities", ["alpha", "B"], rows)
 
 

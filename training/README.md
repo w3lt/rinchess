@@ -20,7 +20,7 @@ globally. All commands are run in `training/`.
 ```sh
 uv sync --locked                                     # Python, NumPy, PyTorch, tools
 uv run --locked maturin develop --release --uv       # builds and installs the extension
-uv run --locked pytest                               # about half a minute
+uv run --locked pytest                               # a few minutes
 ```
 
 Run the second command again after changes to Rust code and after every `uv sync`, which

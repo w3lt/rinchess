@@ -233,3 +233,16 @@ fn a_continuation_is_the_start_and_the_first_moves() {
     }
     assert!(continuation(&record, 21, perspective).is_err());
 }
+
+#[test]
+fn codes_with_an_impossible_promotion_are_no_moves() {
+    let perspective = Perspective::Actor;
+    let (mut record, _) = random_record(4, "", 20);
+    for promotion in [5, 8, 16, 32, 255] {
+        // 16 shifted by 12 bits leaves nothing of a 16-bit number, like no promotion.
+        record.actions[3].promotion = promotion;
+        assert_eq!(record.actions[3].played(false), None, "{promotion}");
+        assert!(continuation(&record, 4, perspective).is_err());
+        assert!(decisions(&record, RULES, perspective).is_err());
+    }
+}
