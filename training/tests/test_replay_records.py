@@ -1,7 +1,7 @@
 """Games as records: identity, recording, verification, and rows that equal live play."""
 
 import json
-from dataclasses import replace
+from dataclasses import fields, replace
 from typing import Any
 
 import numpy as np
@@ -11,7 +11,9 @@ torch = pytest.importorskip("torch")
 
 from replay_cases import (  # noqa: E402
     KNIGHTS,
+    PAIR,
     RULES,
+    assert_same_observations,
     assert_same_rows,
     cut,
     every_row,
@@ -21,6 +23,7 @@ from replay_cases import (  # noqa: E402
 from replay_games import Driver, reference_rows, stack  # noqa: E402
 from rinchess_rl import END_REASONS, BatchError  # noqa: E402
 from rinchess_rl.learning import Agent, ChessTransitions, Learner, record_step  # noqa: E402
+from rinchess_rl.learning.transitions import ACTION_FIELDS  # noqa: E402
 from rinchess_rl.model import ModelInputs, build_model, preset  # noqa: E402
 from rinchess_rl.replay import (  # noqa: E402
     PILOT_RULES,
@@ -31,6 +34,7 @@ from rinchess_rl.replay import (  # noqa: E402
     Lineage,
     PlannedGame,
     Recorder,
+    ReplayMemory,
     Source,
     TransitionId,
     canonical_pair,
@@ -156,6 +160,13 @@ def test_contradictory_starts_are_errors() -> None:
         "lineage": Lineage(parent, 0, replacement="d2d4"),
     }
     planned("d2d4", **alternative)
+    reverse: dict[str, Any] = {
+        "requested": Source.REVERSE,
+        "realized": Source.REVERSE,
+        "lineage": Lineage(parent, 3, distance=1),
+        "bucket": (1, 4),
+    }
+    planned("d2d4", **reverse)
     wrong: list[dict[str, Any]] = [
         {"pair": ("ben", "anna")},
         {"pair": ("anna", "anna")},
@@ -170,6 +181,10 @@ def test_contradictory_starts_are_errors() -> None:
         alternative | {"lineage": Lineage(replace(parent, run="other"), 0, replacement="d2d4")},
         alternative | {"lineage": Lineage(replace(parent, pair=("a", "b")), 0, replacement="d2d4")},
         {"bucket": (1, 4)},
+        reverse | {"bucket": None},
+        reverse | {"bucket": (2, 4)},
+        reverse | {"bucket": (0, 4), "lineage": Lineage(parent, 4, distance=0)},
+        reverse | {"lineage": Lineage(parent, 3, distance=5)},
     ]
     for changes in wrong:
         with pytest.raises(ValueError, match="start"):
@@ -271,8 +286,7 @@ def test_seeded_games_equal_the_reference_and_the_live_rows() -> None:
         live: dict[tuple[int, int], ChessTransitions] = {}
         ply = 0
         while (actions := env.random_actions(5)).max() >= 0:
-            result = env.step(actions, observation.generation)
-            recorder.record(observation, actions, result)
+            result = recorder.step(actions, observation.generation)
             for slot in np.flatnonzero(result.stepped).tolist():
                 alone = replace(result, stepped=np.arange(len(games)) == slot)
                 live[slot, ply] = record_step(
@@ -340,11 +354,9 @@ def begun(cap: int = 40) -> tuple[Recorder, Any, Any]:
 def test_only_slots_that_acted_are_recorded() -> None:
     recorder, env, seen = begun()
     actions = np.array([-1, env.action_names(1).index("d8h4"), -1])
-    result = env.step(actions, seen.generation)
-    recorder.record(seen, actions, result)
+    result = recorder.step(actions, seen.generation)
     # Slot 1 is over, slot 2 was never active.
-    seen, actions = result.observation, np.array([0, -1, -1])
-    recorder.record(seen, actions, result := env.step(actions, seen.generation))
+    recorder.step(np.array([0, -1, -1]), result.observation.generation)
     mate = recorder.finish(1)
     assert (mate.plies, mate.end.reward, END_REASONS[mate.end.reason]) == (1, 1.0, "checkmate")
     with pytest.raises(EpisodeError, match="not over"):
@@ -353,32 +365,107 @@ def test_only_slots_that_acted_are_recorded() -> None:
         recorder.finish(1)
 
 
+def everything(env: Any) -> list[bytes]:
+    """Return the complete state of all slots that can be observed."""
+    seen = env.observe()
+    return [getattr(seen, field.name).tobytes() for field in fields(seen)]
+
+
 def test_steps_that_do_not_continue_a_game_are_errors() -> None:
     recorder, env, seen = begun()
     actions = np.array([0, 0, -1])
-    result = env.step(actions, seen.generation)
-    recorder.record(seen, actions, result)
+    first = recorder.step(actions, seen.generation)
+    state = everything(env)
     with pytest.raises(EpisodeError, match="slot 0"):
-        recorder.record(seen, actions, result)  # Twice the same step.
-    missed = env.step(actions, result.observation.generation)
-    later = env.step(actions, missed.observation.generation)
-    with pytest.raises(EpisodeError, match="slot 0"):
-        recorder.record(missed.observation, actions, later)
+        recorder.step(actions, seen.generation)  # Chosen for an older observation.
+    for wrong in (np.array([0, 0]), np.array([[0, 0, -1]])):
+        with pytest.raises(EpisodeError, match="each of the 3 slots"):
+            recorder.step(wrong, first.observation.generation)
+    with pytest.raises(BatchError):
+        recorder.step(np.array([0, 999, -1]), first.observation.generation)
+    assert everything(env) == state
     # Nothing of the rejected steps was kept.
-    recorder.record(result.observation, actions, missed)
-    recorder.record(missed.observation, actions, later)
+    recorder.step(actions, first.observation.generation)
+    assert [len(game.actions) for game in recorder._open.values()] == [10, 10]
 
 
-def test_a_reset_before_the_end_was_recorded_is_an_error() -> None:
-    recorder, env, _ = begun()
-    seen = env.reset(slots=[0])
-    actions = np.array([0, 0, -1])
+@pytest.mark.parametrize("behind", ["step", "reset", "deactivate"])
+def test_changes_behind_the_recorder_end_the_recording_of_a_slot(behind: str) -> None:
+    recorder, env, seen = begun()
+    if behind == "step":
+        env.step(np.array([0, -1, -1]), seen.generation)
+    elif behind == "reset":
+        env.reset(slots=[0])
+    else:
+        env.deactivate([0])
+        env.reset(slots=[0])
+    current = env.observe().generation
+    state = everything(env)
+    # Neither the generation of the environment nor that of the recorder is accepted.
     with pytest.raises(EpisodeError, match="slot 0"):
-        recorder.record(seen, actions, env.step(actions, seen.generation))
+        recorder.step(np.array([0, 0, -1]), current)
+    with pytest.raises(BatchError):
+        recorder.step(np.array([0, 0, -1]), seen.generation)
+    assert everything(env) == state
+    recorder.step(np.array([-1, 0, -1]), current)  # The other game is not affected.
+
+
+@pytest.mark.parametrize(
+    "change", ["nothing", "observation before", "observation after", "actions after"]
+)
+def test_the_executed_action_is_recorded_at_a_cutoff(change: str) -> None:
+    """After a cutoff, no later action can reveal that another one was recorded.
+
+    An earlier version was told the observation, the actions, and the result of a step, and
+    accepted d2d4 after e2e4 had been played.
+    """
+    rules = replace(RULES, max_plies=1)
+    env = rules.environment(1)
+    recorder = Recorder(env, rules)
+    seen = recorder.begin({0: PlannedGame(planned(rules=rules), 0)})
+    names = env.action_names(0)
+    played, other = names.index("e2e4"), names.index("d2d4")
+    actions = np.array([played])
+
+    def swap() -> None:
+        for squares in (seen.from_square, seen.to_square):
+            squares[0, [played, other]] = squares[0, [other, played]]
+
+    if change == "observation before":
+        swap()
+    result = recorder.step(actions, seen.generation)
+    if change == "observation after":
+        swap()
+    if change == "actions after":
+        actions[0] = other
+    episode = recorder.finish(0)
+    assert np.frombuffer(episode.actions, np.uint8).tolist() == [1, 0, 12, 28, 0]
+    assert_same_observations(rebuild([(episode, 0)]).after, result.observation)
+    memory = ReplayMemory("test", PAIR, rules, seed=0)
+    assert memory.commit(1, [episode]).endings == {"max-plies": 1}
+
+
+def test_declared_claims_are_recorded_with_their_own_move() -> None:
+    # All of them end the game in the same position, so comparing positions would not help.
+    start = planned(without_repetition(99))
+    env = RULES.environment(1)
+    recorder = Recorder(env, RULES)
+    recorder.begin({0: PlannedGame(start, 0)})
+    claims = [i for i, name in enumerate(env.action_names(0)) if name.startswith("claim:")]
+    found = set()
+    for number, action in enumerate(claims):
+        if number:
+            recorder.begin({0: PlannedGame(start, 0)})
+        seen = env.observe()
+        recorder.step(np.array([action]), seen.generation)
+        episode = recorder.finish(0)
+        assert episode.actions == bytes(getattr(seen, name)[0, action] for name in ACTION_FIELDS)
+        found.add(episode.actions)
+    assert len(found) == len(claims) > 5
 
 
 def test_games_are_bound_to_free_slots_and_the_same_rules() -> None:
-    recorder, env, seen = begun()
+    recorder, env, _ = begun()
     with pytest.raises(EpisodeError, match="slot 1"):
         recorder.begin({1: PlannedGame(planned("", 2, rules=recorder.rules), 0)})
     with pytest.raises(EpisodeError, match="rules"):
@@ -389,20 +476,16 @@ def test_games_are_bound_to_free_slots_and_the_same_rules() -> None:
     recorder.begin({2: PlannedGame(planned("", 2, rules=recorder.rules), 0)})
     with pytest.raises(EpisodeError, match="environment"):
         Recorder(env, PILOT_RULES)
-    actions = np.array([0, -1, -1])
     unbound = Recorder(env, recorder.rules)
-    seen = env.observe()
-    result = env.step(actions, seen.generation)
     with pytest.raises(EpisodeError, match="no game"):
-        unbound.record(seen, actions, result)
+        unbound.step(np.array([0, -1, -1]), env.observe().generation)
 
 
 def test_the_last_row_survives_an_immediate_reset() -> None:
     recorder, env, seen = begun(cap=1)
     actions = np.array([0, 0, -1])
-    result = env.step(actions, seen.generation)
+    result = recorder.step(actions, seen.generation)
     live = record_step(seen, actions, result, perspective="actor")
-    recorder.record(seen, actions, result)
     episodes = [recorder.finish(0), recorder.finish(1)]
     env.reset()
     found = rebuild([(episodes[0], 0), (episodes[1], 0)])

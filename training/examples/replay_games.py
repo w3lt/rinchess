@@ -64,8 +64,7 @@ class Driver:
                     count = int(observation.action_count[slot])
                     actions[slot] = randoms[slot].below(count)
                 plies[slot] += 1
-            result = env.step(actions, observation.generation)
-            recorder.record(observation, actions, result)
+            result = recorder.step(actions, observation.generation)
             free = np.flatnonzero(result.done & result.stepped).tolist()
             for slot in free:
                 finished.append(recorder.finish(slot))
