@@ -341,7 +341,11 @@ uv run --locked python benchmarks/model_bench.py --device mps
 ```
 
 The first two take less than a minute each, the last two several minutes; `--only sizes`,
-`memory`, or `ablations` runs one part. The numbers below are medians in microseconds with the
+`memory`, or `ablations` runs one part. `--memory-limit` (in GiB) is a prediction and **no hard
+limit**: `sizes` skips a batch if the last one of the same preset suggests that it would need
+more, but nothing stops a measurement that needs more than predicted. After a batch ran out of
+memory, larger ones of the same preset and kind of boards are skipped too. Everything else is
+still measured, and the program ends with the original errors and fails. The numbers below are medians in microseconds with the
 quartiles in brackets, from release builds on a macOS virtual machine with 4 cores of an
 Apple M4 Pro and 6 GB of memory, Python 3.13, NumPy 2.5.5, and PyTorch 2.16.0. Other
 programs were running (load about 2). Expect other numbers on other machines.

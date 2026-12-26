@@ -4,18 +4,24 @@ Prints Markdown tables. Times are medians after a warm-up, with the quartiles in
 and the device is synchronized before and after each measurement. Every row runs in its own
 process, one after the other, so that its memory is its own. Nothing is trained.
 
-``--memory-limit`` keeps the machine responsive: a larger batch is skipped if the last one
-suggests that it would need more.
+``--memory-limit`` is a prediction and no hard limit: a larger batch is skipped if the last
+one of the same preset suggests that it would need more. Nothing stops a measurement that
+needs more than predicted, and the first batch of a preset and the comparisons of variants
+have no prediction. After a batch ran out of memory, larger ones of the same preset and kind
+of boards are skipped, and everything else is still measured. The program fails in the end.
 """
 
 import argparse
 import json
 import os
 import platform
+import signal
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "0"
@@ -155,8 +161,57 @@ def child(task: dict[str, Any]) -> None:
     print(json.dumps(result))
 
 
+@dataclass(frozen=True)
+class Failure:
+    """Why a configuration could not be measured."""
+
+    message: str
+    """The complete message of the original error."""
+    is_out_of_memory: bool
+
+    @property
+    def summary(self) -> str:
+        """The beginning of the message, for one cell of a table."""
+        return self.message.splitlines()[0][:120].replace("|", "/")
+
+
 FAILURES: list[str] = []
 """What could not be measured, so that the program does not end as if all was well."""
+
+MEMORY_MESSAGES = ("out of memory", "insufficient memory", "allocate memory", "not enough memory")
+"""Parts of messages of errors that have no type of their own, in lower case."""
+
+
+def is_out_of_memory(error: BaseException) -> bool:
+    """Return whether an error says that memory was not sufficient, on any device."""
+    if isinstance(error, (MemoryError, torch.OutOfMemoryError)):
+        return True
+    message = str(error).lower()
+    return isinstance(error, RuntimeError) and any(part in message for part in MEMORY_MESSAGES)
+
+
+def child_main(task: dict[str, Any]) -> None:
+    """Run ``child`` and describe an error as JSON, for ``failure_of``."""
+    try:
+        child(task)
+    except Exception as error:
+        traceback.print_exc()
+        message = f"{type(error).__name__}: {error}"
+        print(json.dumps({"error": message, "is_out_of_memory": is_out_of_memory(error)}))
+        raise SystemExit(1) from None
+
+
+def failure_of(done: subprocess.CompletedProcess[str]) -> Failure:
+    """Describe a process that failed, even if it could not do so itself."""
+    if done.returncode == -signal.SIGKILL:
+        # Linux and macOS end processes this way if memory runs out.
+        return Failure("killed by the system, probably out of memory", True)
+    try:
+        found = json.loads(done.stdout.splitlines()[-1])
+        return Failure(found["error"], found["is_out_of_memory"])
+    except (IndexError, ValueError, KeyError, TypeError):
+        text = done.stderr.strip()
+        return Failure(text.splitlines()[-1] if text else f"exit code {done.returncode}", False)
 
 
 def run(
@@ -167,8 +222,8 @@ def run(
     batch: int,
     seconds: float,
     count: bool = False,
-) -> dict[str, Any] | str:
-    """Measure in a new process. Returns the last line of the error if it fails."""
+) -> dict[str, Any] | Failure:
+    """Measure in a new process. A failure is returned, and also remembered for the end."""
     task = {
         "device": device,
         "preset": name,
@@ -181,9 +236,9 @@ def run(
     command = [sys.executable, __file__, "--child", json.dumps(task)]
     done = subprocess.run(command, capture_output=True, text=True, check=False)
     if done.returncode:
-        error = (done.stderr.strip().splitlines() or [f"exit code {done.returncode}"])[-1][:120]
-        FAILURES.append(f"{name}, {options}, {kind}, B = {batch}: {error}")
-        return error
+        failure = failure_of(done)
+        FAILURES.append(f"{name}, {options}, {kind}, B = {batch}: {failure.message}")
+        return failure
     found: dict[str, Any] = json.loads(done.stdout)
     return found
 
@@ -231,8 +286,14 @@ def sizes(device: str, seconds: float, limit: float) -> None:
     plan += [(name, kind, 32) for name in ("tiny", "small") for kind in ("opening", "endgame")]
     plan += [("base", "mixed", 1), ("base", "mixed", 8)]
     last: dict[str, tuple[int, int]] = {}
+    # The batch that ran out of memory, for each preset and kind of boards.
+    exhausted: dict[tuple[str, str], int] = {}
     for name, kind, batch in plan:
         head = [name, kind, str(batch)]
+        if batch > exhausted.get((name, kind), batch):
+            reason = f"skipped, B = {exhausted[name, kind]} ran out of memory"
+            rows.append([*head, reason, *[""] * (len(TIMES) + 2)])
+            continue
         if name in last and kind == "mixed":
             estimate = last[name][0] * batch / last[name][1]
             if estimate > limit * 2**30:
@@ -240,8 +301,10 @@ def sizes(device: str, seconds: float, limit: float) -> None:
                 rows.append([*head, reason, *[""] * (len(TIMES) + 2)])
                 continue
         result = run(device, name, {}, kind, batch, seconds)
-        if isinstance(result, str):
-            rows.append([*head, f"failed: {result}", *[""] * (len(TIMES) + 2)])
+        if isinstance(result, Failure):
+            if result.is_out_of_memory:
+                exhausted[name, kind] = batch
+            rows.append([*head, f"failed: {result.summary}", *[""] * (len(TIMES) + 2)])
             continue
         if kind == "mixed":
             last[name] = used(result), batch
@@ -259,8 +322,8 @@ def variants(
     reference: dict[str, Any] | None = None
     for name, changes in options.items():
         result = run(device, "small", changes, "mixed", batch, seconds, count=True)
-        if isinstance(result, str):
-            rows.append([name, f"failed: {result}", *[""] * (len(TIMES) + 1)])
+        if isinstance(result, Failure):
+            rows.append([name, f"failed: {result.summary}", *[""] * (len(TIMES) + 1)])
             continue
         reference = reference or result
         relative = result["operations"] / reference["operations"]
@@ -276,12 +339,17 @@ def main() -> None:
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"])
     parser.add_argument("--only", choices=["sizes", "memory", "ablations"])
     parser.add_argument("--seconds", type=float, default=0.5, help="for each number")
-    parser.add_argument("--memory-limit", type=float, default=2.0, help="GiB for one batch")
+    parser.add_argument(
+        "--memory-limit",
+        type=float,
+        default=2.0,
+        help="GiB; skips batches of 'sizes' that are predicted to need more, but is no hard limit",
+    )
     parser.add_argument("--batch", type=int, default=32, help="for comparisons of variants")
     parser.add_argument("--child", type=json.loads, help=argparse.SUPPRESS)
     options = parser.parse_args()
     if options.child:
-        child(options.child)
+        child_main(options.child)
         return
     if not _native.IS_RELEASE_BUILD:
         raise SystemExit("this is a debug build; use maturin develop --release")
