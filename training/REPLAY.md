@@ -210,7 +210,7 @@ untested. `--json` writes a summary.
 | Machine | Result |
 |---|---|
 | CPU of a virtual M4 Pro | passes |
-| `mps` of the same virtual machine | **fails**, because `nn.Linear` ignores its bias there, see [README.md](README.md#cpu-and-accelerators). With separately added biases, 0.9% of the tolerance |
+| `mps` of the same virtual machine | **fails**, because `nn.Linear` ignores its bias there, see [README.md](README.md#cpu-and-accelerators). With separately added biases, 0.5% of the tolerance |
 | Physical Apple M5, 16 GB | **not run yet** |
 | CUDA | untested |
 
