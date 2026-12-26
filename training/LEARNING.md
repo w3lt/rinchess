@@ -103,7 +103,7 @@ There is no way back: it has to be created again. Restoring a stored state belon
 | Subject | Evidence |
 |---|---|
 | Targets | six exact fixtures, and 500 random rows against a loop, also on `mps` |
-| Deliberate errors | copies of the real source with one error each must fail the fixtures meant for it: missing sign, maximum of the target network, values of the online network, visible padding, cutoffs as draws, no clamping, no rewards; and for updates the schedule, both Polyak weights, and the reported norm |
+| Deliberate errors | copies of the real source with one error each must fail the fixtures meant for it: missing sign, maximum of the target network, values of the online network, visible padding, cutoffs as draws, no clamping, no rewards; and for updates the schedule, both Polyak weights, the reported norm, and the check of values that were not played |
 | AdamW, clipping, Polyak | the formulas in FP64, with and without clipping |
 | Forced wins and draws | backward induction; a result moves exactly one ply for each sweep |
 | Trap | a move that worked in 20 of 21 games but loses to one reply; the learner prefers the certain draw |
@@ -135,13 +135,28 @@ rounding can turn its step around although nothing is wrong. Therefore the progr
 - three steps for **identical gradients**, injected on both devices. Changes of parameters may
   differ by 5e-3 of the largest change in a tensor, moments by 1e-5 of the largest one.
 
-| Virtual M4 Pro, `mps` against CPU | Result |
-|---|---|
-| Steps for identical gradients | pass: online 1.6e-4, target 9.5e-5, moments 1.6e-7 |
-| Gradients | **fail**, because `nn.Linear` ignores its bias there, see [README.md](README.md) |
-| Gradients, biases added separately | pass, 0.9% of what is allowed |
+| `mps` against CPU | Physical Mac, **before** the fix below | Virtual Mac, before | Virtual Mac, after |
+|---|---|---|---|
+| Gradients, `nn.Linear` as it is | **pass**: values 1.2e-6, gradients 1.1e-6, 1.0% of what is allowed | **fail**, the bias is ignored | the same |
+| Gradients, biases added separately | not needed | pass, 0.9% | pass, 0.9% |
+| Steps, online network | pass, 1.7e-4 | pass, 1.6e-4 | pass, 1.7e-4 |
+| Steps, target network | pass, 9.5e-5 | pass, 9.5e-5 | pass, 9.5e-5 |
+| Steps, moments | pass, 1.3e-7 | pass, 1.6e-7 | pass, 1.4e-7 |
 
-**A physical Mac has not been checked for this phase yet.** Run this there before training:
+**The owner of the repository ran the checks on the physical Mac** and reported the results, with
+PyTorch 2.16.0 and without any workaround for biases. `device_check.py` passed there with a
+difference of 0 in the loss and 1.7e-6 in the gradients, and `model_check.py` passed for all seven
+networks on both ways to the device, with at most 1.5% of what is allowed. Tic-tac-toe gave the
+shares of optimal moves in the table above. The virtual Mac fails because of the defect that is
+described in [README.md](README.md).
+
+An independent reviewer ran the 130 tests of the learner on Linux for commit `b6fd10c`, also before
+the fix, with Python 3.12.16 and PyTorch 2.16.0 for the CPU: 126 passed and 4 were skipped, because
+there was neither MPS nor CUDA.
+
+**The fix.** That review found that NaN or infinity in a legal value of the current state was
+accepted if another action had been played. The learner now rejects such a batch. Finite batches
+are computed as before, but the physical checks have not been repeated since. To repeat them:
 
 ```sh
 uv run --locked python examples/learner_check.py --require mps
@@ -149,22 +164,45 @@ uv run --locked python examples/learner_check.py --require mps
 
 ## Time of an update
 
-`tiny`, B = 64, H = 8, FP32, medians in milliseconds with the quartiles in brackets, on a
-**virtual machine** with 4 cores of an Apple M4 Pro, load about 2:
-
-| Part | CPU | `mps` |
-|---|---:|---:|
-| batch to device | 6.6 [6.2, 6.9] | 27.4 [24.9, 30.6] |
-| targets, loss, gradients | 429 [426, 432] | 213 [209, 216] |
-| clipping, AdamW, checks, target network | 19.9 [19.5, 20.4] | 52.8 [51.2, 55.2] |
-| all | 463 [456, 470] | 309 [296, 329] |
-
-The times for `mps` belong to a slightly wrong computation. None of this is the speed of
-training, which also has to play, store, and draw transitions, nor of a physical Mac.
+`benchmarks/learner_bench.py`, `tiny`, H = 8, FP32, PyTorch 2.16.0, 4 threads, medians in
+milliseconds. **These are single updates and not the speed of training**, which also has to play,
+store, and draw transitions.
 
 ```sh
-uv run --locked python benchmarks/learner_bench.py --device cpu
+uv run --locked python benchmarks/learner_bench.py --device mps --batch 64
 ```
+
+### Physical Mac
+
+Measured and reported by the owner, before the fix above:
+
+| Device | B | Batch to device | Targets, loss, gradients | Clipping, AdamW, checks, target network | All | Peak resident MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| CPU | 64 | 5.1 | 308 | 13.9 | 325 | 894 |
+| `mps` | 64 | 16.4 | 197 | 37.7 | 243 | 568 |
+| `mps` | 128 | 23.0 | 371 | 38.0 | 427 | 499 |
+| `mps` | 256 | 35.4 | 755 | 37.9 | 818 | 548 |
+
+Peak resident memory belongs to the process on the CPU. It is **not** the memory that `mps` uses,
+so it does not show which batches fit.
+
+B = 64 remains the pilot value. By these numbers, B = 128 takes 3.3 ms for each transition instead
+of 3.8 ms, so it is a candidate for later. It would also change how the network learns: there would
+be half as many updates for the same number of transitions. That has not been examined.
+
+### Virtual Mac
+
+4 cores of a virtual machine, B = 64, load about 2, with the quartiles in brackets. The times for
+`mps` belong to a slightly wrong computation.
+
+| Part | CPU, before the fix | CPU, after | `mps`, before the fix | `mps`, after |
+|---|---:|---:|---:|---:|
+| batch to device | 6.6 [6.2, 6.9] | 7.2 [6.6, 7.9] | 27.4 [24.9, 30.6] | 27.8 [24.5, 30.5] |
+| targets, loss, gradients | 429 [426, 432] | 438 [426, 464] | 213 [209, 216] | 211 [206, 219] |
+| clipping, AdamW, checks, target network | 19.9 [19.5, 20.4] | 19.9 [19.4, 20.3] | 52.8 [51.2, 55.2] | 54.2 [52.3, 56.5] |
+| all | 463 [456, 470] | 456 [455, 467] | 309 [296, 329] | 288 [282, 294] |
+
+The additional check costs nothing that can be seen here.
 
 ## Limits
 
@@ -177,3 +215,10 @@ uv run --locked python benchmarks/learner_bench.py --device cpu
   belongs to IV-C.4.
 - Weight decay also applies to biases, normalization, and embeddings. That is a pilot value.
 - CUDA is untested.
+- `Learner` accepts any network, but some promises only hold for networks like those of chess, which
+  change nothing in `forward` and share no parameters. Buffers that `forward` changes are not
+  restored when a batch is rejected, and a tensor with two names in the state follows twice as fast
+  in the target network.
+- Only the learner becomes invalid. A caller who kept the network can still evaluate or save it.
+- If `compute_gradients` is interrupted after the backward pass and the error is caught,
+  `apply_gradients` still accepts these gradients. `update` always computes them again.

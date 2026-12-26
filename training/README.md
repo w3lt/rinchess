@@ -386,6 +386,7 @@ uv run --locked python benchmarks/learner_bench.py --device cpu                #
 ```
 
 **All numbers below were measured on a virtual machine**, not on physical hardware.
+[LEARNING.md](LEARNING.md) contains times of an update on a physical Mac.
 
 The first two take less than a minute each, the last two several minutes; `--only sizes`,
 `memory`, or `ablations` runs one part. `--memory-limit` (in GiB) is a prediction and **no hard
