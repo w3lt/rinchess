@@ -7,8 +7,9 @@ exact meaning of episodes, arrays, and datasets is defined in
 
 The networks that estimate the value of every legal action are in `rinchess_rl.model`, and
 [ARCHITECTURE.md](ARCHITECTURE.md) defines them. `rinchess_rl.learning` updates one network
-from transitions, see [LEARNING.md](LEARNING.md). No network is trained, and nothing collects
-games for training yet.
+from transitions, see [LEARNING.md](LEARNING.md). `rinchess_rl.replay` plans where games start,
+records them, and draws transitions for each agent, see [REPLAY.md](REPLAY.md). No network is
+trained yet.
 
 ## Setup
 
@@ -25,8 +26,8 @@ uv run --locked pytest                               # about half a minute
 Run the second command again after changes to Rust code and after every `uv sync`, which
 removes the extension.
 
-PyTorch is optional. Only `rinchess_rl.tensors`, `rinchess_rl.model`, and
-`rinchess_rl.learning` import it. For an installation without it
+PyTorch is optional. Only `rinchess_rl.tensors`, `rinchess_rl.model`,
+`rinchess_rl.learning`, and `rinchess_rl.replay` import it. For an installation without it
 and without all tools, build a wheel, because `maturin develop` would install them again:
 
 ```sh
@@ -384,10 +385,12 @@ uv run --locked python benchmarks/bench.py --dataset datasets/starts-10k       #
 uv run --locked python benchmarks/model_bench.py --device cpu                  # networks
 uv run --locked python benchmarks/model_bench.py --device mps
 uv run --locked python benchmarks/learner_bench.py --device cpu                # one update
+uv run --locked python benchmarks/replay_bench.py --quick                      # replay
 ```
 
 **All numbers below were measured on a virtual machine**, not on physical hardware.
-[LEARNING.md](LEARNING.md) contains times of an update on a physical Mac.
+[LEARNING.md](LEARNING.md) contains times of an update on a physical Mac. The times of the
+replay memory are in [REPLAY.md](REPLAY.md), also from the virtual machine.
 
 The first two take less than a minute each, the last two several minutes; `--only sizes`,
 `memory`, or `ablations` runs one part. `--memory-limit` (in GiB) is a prediction and **no hard
@@ -638,6 +641,7 @@ uv run --locked mypy
 | `python/rinchess_rl/` | the package; `_native.pyi` describes the extension |
 | `python/rinchess_rl/model/` | the networks, see [ARCHITECTURE.md](ARCHITECTURE.md) |
 | `python/rinchess_rl/learning/` | the learner, see [LEARNING.md](LEARNING.md) |
+| `python/rinchess_rl/replay/` | replay memories and starts, see [REPLAY.md](REPLAY.md) |
 | `configs/` | datasets and opening families for training |
 | `examples/` | random play, exact small games, and the checks of devices |
 | `benchmarks/` | measurements |
