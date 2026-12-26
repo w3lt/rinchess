@@ -19,7 +19,7 @@ from rinchess_rl.learning.targets import (
     require_finite,
     select_values,
 )
-from rinchess_rl.model.validity import invalid_reason, mark_invalid, mark_valid, require_valid
+from rinchess_rl.model.validity import Mark, invalid_reason, mark_invalid, mark_valid, require_valid
 
 
 class LearnerInvalidError(RuntimeError):
@@ -196,7 +196,7 @@ class Learner[Inputs]:
         self.config = config or LearnerConfig()
         self.updates = 0
         """The number of successful updates."""
-        self._damage: str | None = None
+        self._damage: Mark | None = None
         self._pending: _Buffers | None = None
         """There are gradients of a completed computation that were not used yet. These are the
         buffers from before it."""
@@ -326,16 +326,21 @@ class Learner[Inputs]:
         return Step(update=self.updates, learning_rate=rate, gradient_norm=norm)
 
     def _require_valid(self) -> None:
-        if (reason := self._damage or invalid_reason(self._modules)) is not None:
+        reason = self._damage.reason if self._damage else invalid_reason(self._modules)
+        if reason is not None:
             raise LearnerInvalidError(f"this learner cannot be used any more: {reason}")
 
     def _block(self, reason: str) -> None:
         """Make this learner and its networks invalid until ``_release``."""
-        self._damage = reason
-        mark_invalid(self._modules, reason)
+        if self._damage is None:
+            self._damage = Mark(reason)
+        self._damage.reason = reason
+        mark_invalid(self._modules, self._damage)
 
     def _release(self) -> None:
-        mark_valid(self._modules)
+        """Take back what this learner has blocked, but nothing that another one has."""
+        if self._damage is not None:
+            mark_valid(self._modules, self._damage)
         self._damage = None
 
     def _discard(self) -> None:

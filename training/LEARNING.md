@@ -118,7 +118,8 @@ removes the marks when everything is done. If the step fails, the marks stay. Wh
 | a new learner for the network | `InvalidNetworkError` |
 | every use of this learner, or of another one with the same network | `LearnerInvalidError` |
 
-There is no way back, also not by `load_state_dict`: create a new network, or load a file. Restoring
+Every mark belongs to the learner that set it, and no other learner removes it, also not when it
+rejects a batch and restores buffers. There is no way back, also not by `load_state_dict`: create a new network, or load a file. Restoring
 a learner belongs to IV-C.4. Copies (`deepcopy`) and files from before the step are independent
 and stay usable. Copies of an invalid network are invalid too.
 

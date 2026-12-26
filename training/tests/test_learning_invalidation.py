@@ -31,7 +31,9 @@ from rinchess_rl.model import (  # noqa: E402
     preset,
     save_model,
     select_greedy,
+    validity,
 )
+from torch import Tensor  # noqa: E402
 
 
 def transitions() -> ChessTransitions:
@@ -136,6 +138,78 @@ def test_another_learner_of_the_same_network_stops_too() -> None:
             use()
 
 
+RECOVERIES: dict[str, Callable[[Learner[ModelInputs]], object]] = {
+    "update": lambda trained: trained.update(GAMES.encode(new_agent())),
+    "compute": lambda trained: trained.compute_gradients(GAMES.encode(new_agent())),
+    "apply": lambda trained: trained.apply_gradients(),
+    "inject": lambda trained: trained.apply_gradients({}),
+}
+
+
+@pytest.mark.parametrize("recovery", RECOVERIES)
+@pytest.mark.parametrize("how", [interrupt_step, corrupt_step])
+def test_pending_gradients_of_another_learner_do_not_repair_a_network(
+    how: Callable[[Learner[ModelInputs]], None], recovery: str, tmp_path: Path
+) -> None:
+    agent = new_agent()
+    one: Learner[ModelInputs] = Learner(agent)
+    two: Learner[ModelInputs] = Learner(agent)
+    targets = one.target, two.target
+    two.compute_gradients(GAMES.encode(agent))
+    break_learner(one, how)
+    for _ in range(2):
+        with pytest.raises(LearnerInvalidError):
+            RECOVERIES[recovery](two)
+        assert_refused(agent, tmp_path / "agent.pt")
+        assert isinstance(targets[0], Agent)
+        assert_refused(targets[0], tmp_path / "agent.pt")
+        for trained in (one, two):
+            with pytest.raises(LearnerInvalidError):
+                _ = trained.online
+
+
+def check_failure_meanwhile() -> None:
+    """Let one learner fail while another one computes, whose batch is then rejected."""
+    agent = new_agent()
+    one: Learner[ModelInputs] = Learner(agent)
+    two: Learner[ModelInputs] = Learner(agent)
+    batch = GAMES.encode(agent)
+
+    def fail(_: Tensor) -> None:
+        one._block("a step was not completed")
+
+    next(agent.parameters()).register_hook(fail)  # type: ignore[no-untyped-call]
+    with pytest.raises(LearnerInvalidError):
+        two.update(batch)
+    try:
+        agent(batch.inputs)
+    except InvalidNetworkError:
+        return
+    raise AssertionError("the marks of another learner were removed")
+
+
+def test_a_rejected_batch_keeps_marks_that_appeared_meanwhile() -> None:
+    check_failure_meanwhile()
+
+
+def test_only_the_owner_removes_a_mark() -> None:
+    module = torch.nn.Linear(1, 1)
+    first, second = validity.Mark("first"), validity.Mark("second")
+    validity.mark_invalid([module], first)
+    validity.mark_invalid([module], second)
+    validity.mark_valid([module], second)
+    assert validity.invalid_reason([module]) == "first"
+    validity.mark_valid([module], first)
+    assert validity.invalid_reason([module]) is None
+
+
+def test_marks_without_owners_are_caught(monkeypatch: pytest.MonkeyPatch) -> None:
+    careless = mutant(validity, "is mark:", "is not None:")
+    monkeypatch.setattr(learner, "mark_valid", careless.mark_valid)
+    with pytest.raises(AssertionError, match="removed"):
+        check_failure_meanwhile()
+
+
 def test_loading_parameters_does_not_repair_an_agent() -> None:
     agent, good = new_agent(), new_agent()
     break_learner(Learner(agent))
@@ -210,8 +284,8 @@ def check_retained(module: ModuleType) -> None:
 @pytest.mark.parametrize(
     ("old", "new", "check"),
     [
-        ("mark_invalid(self._modules, reason)", "pass", check_retained),
-        ("mark_valid(self._modules)", "pass", check_good_steps),
+        ("mark_invalid(self._modules, self._damage)", "pass", check_retained),
+        ("mark_valid(self._modules, self._damage)", "pass", check_good_steps),
     ],
 )
 def test_deliberate_errors_are_caught(
