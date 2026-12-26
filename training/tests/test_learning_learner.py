@@ -255,6 +255,41 @@ def test_buffers_that_count_are_copied_and_others_follow_slowly() -> None:
     assert target["scale"].item() == pytest.approx(0.995 * 1 + 0.005 * 3)
 
 
+class Tied(nn.Module):
+    """One weight and one buffer under two names each."""
+
+    shared: Tensor
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.one = nn.Linear(3, 3, bias=False)
+        self.two = nn.Linear(3, 3, bias=False)
+        self.two.weight = self.one.weight
+        self.register_buffer("shared", torch.zeros(1))
+        self.two.register_buffer("shared", self.shared)
+
+    def forward(self, inputs: Tensor) -> Tensor:
+        """Return ``[B, 3]``."""
+        found: Tensor = self.two(self.one(inputs[:, :3])) + self.shared
+        return found
+
+
+def check_tied(module: ModuleType) -> None:
+    trained = module.Learner(Tied())
+    with torch.no_grad():
+        trained.target.one.weight.zero_()
+        trained.online.shared.fill_(1.0)
+    trained.update(terminal())
+    assert trained.target.one.weight is trained.target.two.weight
+    weight = trained.online.one.weight
+    assert torch.allclose(trained.target.one.weight, 0.005 * weight, rtol=1e-6, atol=0)
+    assert trained.target.shared.item() == pytest.approx(0.005)  # Twice would be 0.009975.
+
+
+def test_tensors_with_two_names_follow_once() -> None:
+    check_tied(learner)
+
+
 def test_the_target_never_gets_gradients() -> None:
     trained = make()
     for seed in range(3):
@@ -592,6 +627,7 @@ LEARNER_MUTANTS: dict[str, tuple[str, str, Callable[[ModuleType], None]]] = {
     "the target does not move": (
         "old.mul_(1 - share).add_(new, alpha=share)", "pass", check_arithmetic,
     ),
+    "tensors with two names follow twice": ("id(old): ", "name: ", check_tied),
     "the clipped norm is reported": (
         "gradient_norm=norm", "gradient_norm=min(norm, 1.0)", check_arithmetic,
     ),

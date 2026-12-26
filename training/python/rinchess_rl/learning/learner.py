@@ -304,13 +304,20 @@ class Learner[Inputs]:
                 self._damage = "parameters or moments were not finite after the step"
                 raise NonfiniteError(self._damage)
 
+    def _pairs(self) -> list[tuple[Tensor, Tensor]]:
+        """Return each tensor of the target network once, with the one that it follows.
+
+        A tensor can have several names, for example if two layers share a weight.
+        """
+        source = self._online.state_dict(keep_vars=True)
+        followers = self._target.state_dict(keep_vars=True)
+        return list({id(old): (old, source[name]) for name, old in followers.items()}.values())
+
     @torch.no_grad()
     def _follow(self) -> None:
         """Move the target network by a small share, and copy what only counts."""
         share = self.config.polyak
-        source = self._online.state_dict(keep_vars=True)
-        for name, old in self._target.state_dict(keep_vars=True).items():
-            new = source[name]
+        for old, new in self._pairs():
             if old.is_floating_point():
                 old.mul_(1 - share).add_(new, alpha=share)
             else:
