@@ -19,6 +19,7 @@ from rinchess_rl.learning.targets import (
     require_finite,
     select_values,
 )
+from rinchess_rl.model.validity import invalid_reason, mark_invalid, mark_valid, require_valid
 
 
 class LearnerInvalidError(RuntimeError):
@@ -184,10 +185,14 @@ class Learner[Inputs]:
     that are not finite raises ``NonfiniteError`` before the optimizer runs and changes
     nothing. If the step itself breaks a number or is interrupted, the state is unknown, and
     every later use raises ``LearnerInvalidError``.
+
+    From then on, all modules of both networks are marked, so agents refuse to work, whoever
+    holds them. An ``nn.Module`` that does not look for the mark cannot be stopped.
     """
 
     def __init__(self, online: nn.Module, config: LearnerConfig | None = None) -> None:
         """Train a network, which is not copied. Move it to its device before."""
+        require_valid(*online.modules())
         self.config = config or LearnerConfig()
         self.updates = 0
         """The number of successful updates."""
@@ -197,6 +202,7 @@ class Learner[Inputs]:
         buffers from before it."""
         self._online = online
         self._target = copy.deepcopy(online).requires_grad_(False)
+        self._modules = [*self._online.modules(), *self._target.modules()]
         self._trainable = {
             name: parameter
             for name, parameter in online.named_parameters()
@@ -300,27 +306,37 @@ class Learner[Inputs]:
                 raise NonfiniteError(f"the norm of the gradients is {norm}")
             limit = self.config.gradient_limit
             nn.utils.clip_grads_with_norm_(self._trainable.values(), limit, total)
+            pairs = self._pairs()  # Agents do not show their state during a step.
         except BaseException:
             self._reject(pending)
             raise
 
         # Until everything has changed and is known to be finite, any error or interruption
         # leaves a state that must not be used.
-        self._damage = "a step was interrupted"
+        self._block("a step was not completed")
         rate = self.config.learning_rate(self.updates + 1)
         for group in self.optimizer.param_groups:
             group["lr"] = rate
         self.optimizer.step()
         self._require_finite_state()
-        self._follow()
+        self._follow(pairs)
         self._discard()
         self.updates += 1
-        self._damage = None
+        self._release()
         return Step(update=self.updates, learning_rate=rate, gradient_norm=norm)
 
     def _require_valid(self) -> None:
-        if self._damage is not None:
-            raise LearnerInvalidError(f"this learner cannot be used any more: {self._damage}")
+        if (reason := self._damage or invalid_reason(self._modules)) is not None:
+            raise LearnerInvalidError(f"this learner cannot be used any more: {reason}")
+
+    def _block(self, reason: str) -> None:
+        """Make this learner and its networks invalid until ``_release``."""
+        self._damage = reason
+        mark_invalid(self._modules, reason)
+
+    def _release(self) -> None:
+        mark_valid(self._modules)
+        self._damage = None
 
     def _discard(self) -> None:
         """Forget all gradients, so that nothing can be applied."""
@@ -331,9 +347,9 @@ class Learner[Inputs]:
         """Forget all gradients and what the forward passes did to buffers."""
         self._discard()
         if buffers is not None:
-            self._damage = "restoring the buffers was interrupted"
+            self._block("restoring the buffers after a rejected step was interrupted")
             buffers.restore()
-            self._damage = None
+            self._release()
 
     @torch.no_grad()
     def _following(self, batch: TransitionBatch[Inputs]) -> Tensor:
@@ -361,8 +377,9 @@ class Learner[Inputs]:
         checks = [tensor.detach().isfinite().all() for tensor in tensors]
         for device in {check.device for check in checks}:
             if not bool(torch.stack([c for c in checks if c.device == device]).all()):
-                self._damage = "parameters or moments were not finite after the step"
-                raise NonfiniteError(self._damage)
+                reason = "parameters or moments were not finite after the step"
+                self._block(reason)
+                raise NonfiniteError(reason)
 
     def _pairs(self) -> list[tuple[Tensor, Tensor]]:
         """Return each tensor of the target network once, with the one that it follows.
@@ -374,10 +391,10 @@ class Learner[Inputs]:
         return list({id(old): (old, source[name]) for name, old in followers.items()}.values())
 
     @torch.no_grad()
-    def _follow(self) -> None:
+    def _follow(self, pairs: list[tuple[Tensor, Tensor]]) -> None:
         """Move the target network by a small share, and copy what only counts."""
         share = self.config.polyak
-        for old, new in self._pairs():
+        for old, new in pairs:
             if old.is_floating_point():
                 old.mul_(1 - share).add_(new, alpha=share)
             else:

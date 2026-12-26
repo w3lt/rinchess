@@ -19,6 +19,7 @@ from rinchess_rl.model.decoder import QValues
 from rinchess_rl.model.inputs import ModelInputs, prepare
 from rinchess_rl.model.network import QNetwork
 from rinchess_rl.model.storage import from_state, to_state
+from rinchess_rl.model.validity import require_valid
 
 POLICY_VERSION = 1
 AGENT_FORMAT = "rinchess-agent"
@@ -64,6 +65,10 @@ class Agent(nn.Module):
     """Values all actions like its network, but always through its input policy.
 
     Training, play, and evaluation use the agent and never the network directly.
+
+    The learner changes the network in place, for all agents that contain it. During a step, and
+    forever if the step fails, they raise ``InvalidNetworkError`` instead of returning values or
+    their state. Copies and files from before the step are independent.
     """
 
     def __init__(self, network: QNetwork, policy: InputPolicy | None = None) -> None:
@@ -71,6 +76,7 @@ class Agent(nn.Module):
         super().__init__()
         self.network = network
         self.policy = policy or InputPolicy()
+        self.register_state_dict_pre_hook(_refuse_invalid)  # type: ignore[no-untyped-call]
 
     def forward(self, inputs: ModelInputs) -> Tensor:
         """Return ``[B, M]`` finite values, 0 for padding."""
@@ -78,6 +84,7 @@ class Agent(nn.Module):
 
     def evaluate(self, inputs: ModelInputs) -> QValues:
         """Return the values together with the parts of the dueling head."""
+        require_valid(self, self.network)
         return self.network.evaluate(self.policy.apply(inputs))
 
     def prepare(self, observation: Observation, *, perspective: str) -> ModelInputs:
@@ -89,11 +96,17 @@ class Agent(nn.Module):
         return prepare(observation, self.network.config, device, perspective=perspective)
 
 
+def _refuse_invalid(agent: Agent, prefix: str, keep_vars: bool) -> None:
+    """Keep an unknown state out of files and copies, before ``state_dict`` returns it."""
+    require_valid(agent, agent.network)
+
+
 def save_agent(agent: Agent, path: str | PathLike[str]) -> None:
     """Write the network, its configuration, and the input policy.
 
     ``load_model`` refuses the file, because it would lose the policy.
     """
+    require_valid(agent)  # And below for the network.
     state = {
         "format": AGENT_FORMAT,
         "input_policy": agent.policy.to_dict(),

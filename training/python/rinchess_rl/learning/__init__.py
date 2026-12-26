@@ -25,12 +25,14 @@ from rinchess_rl.learning.transitions import (
     record_step,
     take_rows,
 )
+from rinchess_rl.model.validity import InvalidNetworkError
 
 __all__ = [
     "Agent",
     "ChessTransitions",
     "ColorMeans",
     "InputPolicy",
+    "InvalidNetworkError",
     "Learner",
     "LearnerConfig",
     "LearnerInvalidError",

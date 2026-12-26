@@ -9,10 +9,12 @@ import torch
 from rinchess_rl._native import CONTRACT_VERSION
 from rinchess_rl.model.config import ModelConfig
 from rinchess_rl.model.network import QNetwork, build_model
+from rinchess_rl.model.validity import require_valid
 
 
 def to_state(model: QNetwork) -> dict[str, Any]:
     """Return the parameters, the configuration, and the version of the tensor contract."""
+    require_valid(model)
     return {
         "contract": CONTRACT_VERSION,
         "config": model.config.to_dict(),
