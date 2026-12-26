@@ -126,20 +126,26 @@ def fill(config: ReplayConfig, turnover: float) -> tuple[ReplayMemory, list[Epis
     Returns the memory, the games of the last generation, and the seconds for playing.
     """
     memory = ReplayMemory(RUN, AGENTS, PILOT_RULES, seed=SEED, config=config)
-    planner = Planner(RUN, PILOT_RULES, seed=SEED)
     played = 0.0
     while min(memory.tiers(agent).insertions for agent in AGENTS) < (
         turnover * config.recent_capacity
     ):
-        generation = 0 if memory.generation is None else memory.generation + 1
-        view = memory.freeze(generation)
-        starts = [one for pair in memory.pairs for one in planner.plan(pair, generation, view)]
-        view.release()
-        begin = time.perf_counter()
-        episodes = Driver(SEED).play(pair_games(starts), PILOT_RULES, slots=240)
-        played += time.perf_counter() - begin
+        generation, episodes, seconds = following(memory)
+        played += seconds
         memory.commit(generation, episodes)
     return memory, episodes, played
+
+
+def following(memory: ReplayMemory) -> tuple[int, list[Episode], float]:
+    """Plan and play the next generation, and return the seconds for playing it."""
+    generation = 0 if memory.generation is None else memory.generation + 1
+    planner = Planner(RUN, PILOT_RULES, seed=SEED)
+    view = memory.freeze(generation)
+    starts = [one for pair in memory.pairs for one in planner.plan(pair, generation, view)]
+    view.release()
+    begin = time.perf_counter()
+    episodes = Driver(SEED).play(pair_games(starts), PILOT_RULES, slots=240)
+    return generation, episodes, time.perf_counter() - begin
 
 
 def planning(bench: Bench, memory: ReplayMemory) -> None:
@@ -161,12 +167,11 @@ def planning(bench: Bench, memory: ReplayMemory) -> None:
     bench.summary["freeze"] = asdict(freeze)
 
 
-def committing(bench: Bench, memory: ReplayMemory, episodes: list[Episode]) -> None:
+def committing(bench: Bench, memory: ReplayMemory) -> None:
     """Measure the verification of a generation alone, and the whole commit."""
-    assert memory.generation is not None
-    plies = sum(episode.plies for episode in episodes)
-    generation = memory.generation + 1
-    later = [replace(one, start=replace(one.start, generation=generation)) for one in episodes]
+    generation, later, _ = following(memory)
+    plies = sum(episode.plies for episode in later)
+    derived = {id(one.start) for one in later if one.start.lineage is not None}
     before = memory._committed
 
     def commit() -> None:
@@ -175,6 +180,9 @@ def committing(bench: Bench, memory: ReplayMemory, episodes: list[Episode]) -> N
 
     rows = {
         "verify all games": bench.time(partial(verify, later), plies),
+        f"derive {len(derived)} starts from their parents again": bench.time(
+            partial(memory._verify_lineages, later), len(derived)
+        ),
         "commit, with verification": bench.time(commit, plies),
     }
     memory._committed = before
@@ -526,7 +534,7 @@ def main() -> None:
     bench.summary |= {"host": host, "seconds_playing": played}
     occupancy(bench, memory, episodes)
     planning(bench, memory)
-    committing(bench, memory, episodes)
+    committing(bench, memory)
     drawing(bench, memory)
     rebuilding(bench, memory)
     before_encoding = resident()

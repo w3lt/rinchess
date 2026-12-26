@@ -18,7 +18,10 @@ from rinchess_rl import Start, VectorChessEnv, _native  # noqa: E402
 from rinchess_rl.replay import (  # noqa: E402
     PILOT_RULES,
     Episode,
+    EpisodeError,
+    GameId,
     GameRules,
+    Lineage,
     ParentView,
     PlannedGame,
     PlannedStart,
@@ -309,6 +312,122 @@ def test_derived_starts_and_their_fallbacks_are_no_parents() -> None:
     found = memory.freeze(4).parents(PAIR)
     assert {episode.start.requested for episode in found} == {Source.STANDARD, Source.RANDOM}
     assert [episode.id.generation for episode in found] == [1, 2, 2]
+
+
+FIRST = GameId("test", 1, PAIR, 0, 0)
+"""A game that ended with f2f3 e7e5 g2g4 d8h4 mate."""
+
+
+def derived(source: Source, moves: str, ply: int, **changes: Any) -> PlannedStart:
+    """Return a start that claims to continue the first game after some of its plies."""
+    names: dict[str, Any] = {"parent": FIRST, "ply": ply, "replacement": None, "distance": None}
+    names |= changes
+    bucket = names.pop("bucket", (1, 4) if source == Source.REVERSE else None)
+    return planned(
+        moves,
+        generation=2,
+        requested=source,
+        realized=source,
+        bucket=bucket,
+        lineage=Lineage(**names),
+    )
+
+
+FORGED: dict[str, tuple[str, PlannedStart]] = {
+    "a parent that never existed": (
+        "no possible parent",
+        derived(
+            Source.ALTERNATIVE, "f2f3 e7e5 g2g3", 2,
+            replacement="g2g3", parent=replace(FIRST, start=99),
+        ),
+    ),
+    "the other leg, which was not committed": (
+        "no possible parent",
+        derived(Source.REVERSE, "f2f3 e7e5 g2g4", 3, distance=1, parent=replace(FIRST, leg=1)),
+    ),
+    "another legal prefix": (
+        "moves", derived(Source.ALTERNATIVE, "a2a3 a7a6 g2g3", 2, replacement="g2g3"),
+    ),
+    "the same position in another order": (
+        "moves",
+        derived(Source.ALTERNATIVE, "g2g3 e7e5 f2f3", 2, replacement="g2g3"),
+    ),
+    "the move that was played": (
+        "replacement", derived(Source.ALTERNATIVE, "f2f3 e7e5 g2g4", 2, replacement="g2g4"),
+    ),
+    "another move than the named one": (
+        "moves", derived(Source.ALTERNATIVE, "f2f3 e7e5 g2g3", 2, replacement="h2h3"),
+    ),
+    "a replacement that is not legal": (
+        "replacement", derived(Source.ALTERNATIVE, "f2f3 e7e5 g2g3", 2, replacement="g2g5"),
+    ),
+    "a ply behind the end": (
+        "replacement", derived(Source.ALTERNATIVE, "f2f3 e7e5 g2g3", 77, replacement="g2g3"),
+    ),
+    "a negative ply": (
+        "replacement", derived(Source.ALTERNATIVE, "f2f3 e7e5 g2g3", -1, replacement="g2g3"),
+    ),
+    "a wrong distance": ("distance", derived(Source.REVERSE, "f2f3 e7e5 g2g4", 3, distance=2)),
+    "a distance behind the start": (
+        "distance", derived(Source.REVERSE, "f2f3", -1, distance=5, bucket=(5, 8)),
+    ),
+    "a reversed game with another prefix": (
+        "moves", derived(Source.REVERSE, "a2a3 a7a6 b2b3", 3, distance=1),
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", FORGED)
+def test_a_start_that_does_not_follow_from_its_parent_is_an_error(name: str) -> None:
+    message, wrong = FORGED[name]
+    memory, control = committed([(PAIR, 4)]), committed([(PAIR, 4)])
+    before = memory.state()
+    good = game(6, PAIR, 2, ordinal=1)
+    with pytest.raises(EpisodeError, match=message):
+        memory.commit(2, [good, play(wrong), play(wrong, leg=1)])
+    assert memory.state() == before
+    for one in (memory, control):
+        one.commit(2, [good])
+    assert memory.state() == control.state()
+
+
+def test_genuine_derived_starts_are_accepted() -> None:
+    alternative = derived(Source.ALTERNATIVE, "f2f3 e7e5 g2g3", 2, replacement="g2g3")
+    reverse = replace(derived(Source.REVERSE, "f2f3 e7e5 g2g4", 3, distance=1), ordinal=1)
+    memory = committed([(PAIR, 4)])
+    memory.commit(2, [play(start, leg=leg) for start in (alternative, reverse) for leg in (0, 1)])
+
+
+def test_a_parent_must_be_possible_when_its_child_is_committed() -> None:
+    child = play(derived(Source.ALTERNATIVE, "f2f3 e7e5 g2g3", 2, replacement="g2g3"))
+    # Only the last three plies are still in the recent tiers. A start cannot be planned from
+    # this game any more, so its child cannot be from this generation.
+    with pytest.raises(EpisodeError, match="no possible parent"):
+        committed([(PAIR, 4)], recent=3, historical=9).commit(2, [child])
+    # A child is no parent, although the memory has all of it.
+    memory = committed([(PAIR, 4)])
+    memory.commit(2, [child])
+    ply, other = 0, _native.replacements(child.packed(), 0, RULES.native())[0]
+    grandchild = planned(
+        "f2f3 e7e5 g2g3 " + to_uci(other),
+        generation=3,
+        requested=Source.ALTERNATIVE,
+        realized=Source.ALTERNATIVE,
+        lineage=Lineage(child.id, ply, replacement=to_uci(other)),
+    )
+    with pytest.raises(EpisodeError, match="no possible parent"):
+        memory.commit(3, [play(grandchild)])
+
+
+def test_only_a_mate_can_be_reversed() -> None:
+    memory = committed([])
+    parent = cut(planned(), 40)
+    assert not parent.is_mate
+    memory.commit(1, [parent])
+    moves = to_uci(_native.continuation(parent.packed(), 39, RULES.native()))
+    start = derived(Source.REVERSE, moves, 39, distance=1)
+    with pytest.raises(EpisodeError, match="mate"):
+        memory.commit(2, [play(start)])
 
 
 def test_a_view_does_not_see_later_games() -> None:

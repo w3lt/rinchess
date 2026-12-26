@@ -15,7 +15,14 @@ from rinchess_rl import _native
 from rinchess_rl.env import END_REASONS
 from rinchess_rl.learning.transitions import ChessTransitions
 from rinchess_rl.replay import tiers
-from rinchess_rl.replay.episodes import TRAINING, Episode, EpisodeError, rebuild, verify
+from rinchess_rl.replay.episodes import (
+    TRAINING,
+    Episode,
+    EpisodeError,
+    rebuild,
+    verify,
+    verify_lineage,
+)
 from rinchess_rl.replay.identity import (
     SCHEMA_VERSION,
     GameId,
@@ -332,7 +339,13 @@ class ReplayMemory:
     def commit(self, generation: int, episodes: Sequence[Episode]) -> CommitReport:
         """Add all games of a generation, or none if anything is wrong with any of them.
 
-        The order of the argument does not matter. Every game is replayed by the rules.
+        The order of the argument does not matter. Every game is replayed by the rules, and
+        every derived start is derived again from its parent, which must still be a possible
+        one. So nothing can be committed between ``freeze`` and the commit of its generation.
+
+        A memory does not know what was planned. It accepts one game of a start without the
+        one with exchanged colors, and whoever plays a generation has to compare the
+        identities of all games with those of ``pair_games``.
         """
         ordered = self._validated(generation, episodes)
         old = self._committed
@@ -405,7 +418,30 @@ class ReplayMemory:
                 raise EpisodeError(f"both legs of {name} need the same start")
             found[name] = episode
         verify(episodes, self.workers)
+        self._verify_lineages(episodes)
         return [found[name] for name in sorted(found)]
+
+    def _verify_lineages(self, episodes: Sequence[Episode]) -> None:
+        """Derive all derived starts again from the games that this memory has.
+
+        Nothing was committed since these starts were planned, so the possible parents are
+        still those of the view.
+        """
+        starts = {(e.start.pair, e.start.ordinal): e.start for e in episodes}
+        pools: dict[Pair, dict[GameId, Episode]] = {}
+        for (pair, ordinal), start in starts.items():
+            if start.lineage is None:
+                continue
+            if pair not in pools:
+                pools[pair] = {parent.id: parent for parent in self._parents(pair)}
+            name = f"start {ordinal} of {pair[0]}+{pair[1]}"
+            parent = pools[pair].get(start.lineage.parent)
+            if parent is None:
+                raise EpisodeError(f"{name}: {start.lineage.parent} is no possible parent")
+            try:
+                verify_lineage(start, parent)
+            except EpisodeError as error:
+                raise EpisodeError(f"{name}: {error}") from None
 
     def draw(self, agent: str, batch_size: int) -> Draws:
         """Draw rows independently and with replacement."""

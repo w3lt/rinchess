@@ -64,7 +64,7 @@ def test_the_benchmark_measures_every_stage(
     assert {row["source"] for row in found["planning"]} == {
         "standard", "random", "capture-biased", "alternative", "reverse",
     }  # fmt: skip
-    assert len(found["commit"]) == 2
+    assert len(found["commit"]) == 3
     assert {row["alpha"] for row in found["draw"]} == {0.0, 0.5, 1.0}
     assert len(found["rebuild"]) == len(found["reference"]) == 5
     assert len(found["encode"]) == 3

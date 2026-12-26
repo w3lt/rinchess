@@ -138,6 +138,10 @@ class PlannedStart:
             return "exactly alternatives replace a move"
         if (self.lineage.distance is not None) == is_alternative:
             return "exactly reverse starts have a distance"
+        if self.lineage.distance is not None:
+            low, high = self.bucket or (0, 0)
+            if not 1 <= low <= self.lineage.distance <= high:
+                return "the distance is not in the range that was drawn"
         return None
 
 
@@ -227,6 +231,35 @@ def verify(episodes: Sequence[Episode], workers: int | None = None) -> None:
                 raise EpisodeError(f"{episode.id}: {problem}")
             if Ending(*end) != episode.end:
                 raise EpisodeError(f"{episode.id} ended with {Ending(*end)}, not {episode.end}")
+
+
+def verify_lineage(start: PlannedStart, parent: Episode) -> None:
+    """Derive a start from its parent again and compare all of its moves.
+
+    The parent must be a verified game with the same rules. Whether starts may be derived from
+    it is not decided here. Raises ``EpisodeError``.
+    """
+    lineage, native = start.lineage, start.rules.native()
+    if lineage is None:
+        raise EpisodeError("the start was not derived from a game")
+    if lineage.replacement is not None:
+        is_ply = 0 <= lineage.ply < parent.plies
+        others = _native.replacements(parent.packed(), lineage.ply, native) if is_ply else []
+        last = next((move for move in others if to_uci(move) == lineage.replacement), None)
+        if last is None:
+            raise EpisodeError(
+                f"{lineage.replacement} is no replacement for action {lineage.ply} of {parent.id}"
+            )
+    else:
+        if not parent.is_mate:
+            raise EpisodeError(f"{parent.id} did not end with mate")
+        if lineage.ply < 0 or lineage.ply + (lineage.distance or 0) != parent.plies:
+            raise EpisodeError(
+                f"action {lineage.ply} of {parent.id} does not have the distance {lineage.distance}"
+            )
+        last = b""
+    if start.moves != _native.continuation(parent.packed(), lineage.ply, native) + last:
+        raise EpisodeError(f"the moves of the start do not follow from {parent.id}")
 
 
 def rebuild(rows: Sequence[tuple[Episode, int]], workers: int | None = None) -> ChessTransitions:
