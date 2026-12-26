@@ -5,8 +5,8 @@ the order of an update, and what happens when a number breaks. The networks are 
 [ARCHITECTURE.md](ARCHITECTURE.md), the transitions in
 [the contract](../crates/rinchess-rl/ARCHITECTURE.md).
 
-This is phase IV-C.1. There is one learner and nothing that feeds it: no replay buffer, no
-exploration, no population, and no training run. **No network was trained to play chess.**
+This is phase IV-C.1. [REPLAY.md](REPLAY.md) describes the memory that provides transitions.
+There is no exploration, no population, and no training run. **No network was trained to play chess.**
 
 | Module | Responsibility |
 |---|---|

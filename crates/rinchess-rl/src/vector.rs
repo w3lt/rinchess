@@ -4,9 +4,9 @@
 //! has no effect. The number of threads never influences a result.
 
 use crate::encode::{
-    ActionCode, CONTEXT_SIZE, Candidate, MAX_HISTORY, Perspective, View, candidates,
+    ActionCode, CONTEXT_SIZE, Candidate, MAX_HISTORY, Observation, Perspective, View, candidates,
 };
-use crate::episode::{Episode, EpisodeRules, EpisodeStart, StartError, Status};
+use crate::episode::{Episode, EpisodeRules, EpisodeStart, StartError, Status, Transition};
 use crate::rng::Rng;
 use rayon::prelude::*;
 use std::fmt;
@@ -121,6 +121,62 @@ pub struct ObservationBatch {
     pub generation: Vec<i64>,
 }
 
+impl ObservationBatch {
+    /// Returns a batch of zeros and padding.
+    fn empty(history: usize, actions: usize, generation: Vec<i64>) -> Self {
+        let count = generation.len();
+        Self {
+            slots: count,
+            history,
+            actions,
+            pieces: vec![0; count * 64],
+            history_pieces: vec![0; count * history * 64],
+            history_valid: vec![false; count * history],
+            context: vec![0; count * CONTEXT_SIZE],
+            from_square: vec![ActionCode::PADDING.from; count * actions],
+            to_square: vec![ActionCode::PADDING.to; count * actions],
+            promotion: vec![ActionCode::PADDING.promotion; count * actions],
+            action_kind: vec![ActionCode::PADDING.kind; count * actions],
+            claim_rule: vec![ActionCode::PADDING.claim_rule; count * actions],
+            legal_mask: vec![false; count * actions],
+            action_count: vec![0; count],
+            generation,
+        }
+    }
+
+    /// Collects single observations, whose generations are given by the caller.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is not one generation for each observation.
+    pub fn of(observations: &[&Observation], history: usize, generation: Vec<i64>) -> Self {
+        assert_eq!(observations.len(), generation.len());
+        let widths = observations.iter().map(|seen| seen.candidates.len());
+        let actions = widths.max().unwrap_or(0).max(1);
+        let mut batch = Self::empty(history, actions, generation);
+        for (row, seen) in observations.iter().enumerate() {
+            batch.pieces[row * 64..][..64].copy_from_slice(&seen.boards[0]);
+            for (index, board) in seen.boards.iter().take(history).enumerate() {
+                let place = row * history + index;
+                batch.history_pieces[place * 64..][..64].copy_from_slice(board);
+                batch.history_valid[place] = true;
+            }
+            batch.context[row * CONTEXT_SIZE..][..CONTEXT_SIZE].copy_from_slice(&seen.context);
+            batch.action_count[row] = seen.candidates.len() as i32;
+            for (index, candidate) in seen.candidates.iter().enumerate() {
+                let (place, code) = (row * actions + index, candidate.code);
+                batch.from_square[place] = code.from;
+                batch.to_square[place] = code.to;
+                batch.promotion[place] = code.promotion;
+                batch.action_kind[place] = code.kind;
+                batch.claim_rule[place] = code.claim_rule;
+                batch.legal_mask[place] = true;
+            }
+        }
+        batch
+    }
+}
+
 /// What a step did, in arrays with one element per slot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepBatch {
@@ -136,6 +192,33 @@ pub struct StepBatch {
     pub truncated: Vec<bool>,
     /// The number of the [`EndReason`](crate::episode::EndReason), or 0.
     pub reason: Vec<u8>,
+}
+
+impl StepBatch {
+    /// Collects what happened in each slot, `None` where it did not act.
+    pub fn of(transitions: &[Option<Transition>]) -> Self {
+        let count = transitions.len();
+        let mut batch = Self {
+            stepped: vec![false; count],
+            actor: vec![0; count],
+            reward: vec![0.0; count],
+            terminated: vec![false; count],
+            truncated: vec![false; count],
+            reason: vec![0; count],
+        };
+        for (slot, transition) in transitions.iter().enumerate() {
+            let Some(transition) = transition else {
+                continue;
+            };
+            batch.stepped[slot] = true;
+            batch.actor[slot] = transition.actor.index() as u8;
+            batch.reward[slot] = transition.reward;
+            batch.terminated[slot] = matches!(transition.status, Status::Terminated(_));
+            batch.truncated[slot] = transition.status == Status::Truncated;
+            batch.reason[slot] = transition.status.reason().map_or(0, |reason| reason as u8);
+        }
+        batch
+    }
 }
 
 /// A fixed number of slots with one episode each.
@@ -347,19 +430,11 @@ impl VectorEnv {
             return Err(BatchError::Slots(problems));
         }
 
-        let mut batch = StepBatch {
-            stepped: vec![false; count],
-            actor: vec![0; count],
-            reward: vec![0.0; count],
-            terminated: vec![false; count],
-            truncated: vec![false; count],
-            reason: vec![0; count],
-        };
         let perspective = self.config.perspective;
         let act = |(slot, &action): (&mut Slot, &i64)| {
             (action != NO_ACTION).then(|| slot.act(action as usize, perspective))
         };
-        let transitions: Vec<_> = if self.is_serial() {
+        let transitions: Vec<Option<Transition>> = if self.is_serial() {
             self.slots.iter_mut().zip(actions).map(act).collect()
         } else {
             let slots = &mut self.slots;
@@ -372,18 +447,7 @@ impl VectorEnv {
                     .collect()
             })
         };
-        for (slot, transition) in transitions.into_iter().enumerate() {
-            let Some(transition) = transition else {
-                continue;
-            };
-            batch.stepped[slot] = true;
-            batch.actor[slot] = transition.actor.index() as u8;
-            batch.reward[slot] = transition.reward;
-            batch.terminated[slot] = matches!(transition.status, Status::Terminated(_));
-            batch.truncated[slot] = transition.status == Status::Truncated;
-            batch.reason[slot] = transition.status.reason().map_or(0, |reason| reason as u8);
-        }
-        Ok(batch)
+        Ok(StepBatch::of(&transitions))
     }
 
     /// Chooses a uniformly random action for every slot that can act, and
@@ -417,27 +481,8 @@ impl VectorEnv {
             .max()
             .unwrap_or(0)
             .max(1);
-        let mut batch = ObservationBatch {
-            slots: count,
-            history,
-            actions,
-            pieces: vec![0; count * 64],
-            history_pieces: vec![0; count * history * 64],
-            history_valid: vec![false; count * history],
-            context: vec![0; count * CONTEXT_SIZE],
-            from_square: vec![ActionCode::PADDING.from; count * actions],
-            to_square: vec![ActionCode::PADDING.to; count * actions],
-            promotion: vec![ActionCode::PADDING.promotion; count * actions],
-            action_kind: vec![ActionCode::PADDING.kind; count * actions],
-            claim_rule: vec![ActionCode::PADDING.claim_rule; count * actions],
-            legal_mask: vec![false; count * actions],
-            action_count: vec![0; count],
-            generation: self
-                .slots
-                .iter()
-                .map(|slot| slot.generation as i64)
-                .collect(),
-        };
+        let generation = self.slots.iter().map(|slot| slot.generation as i64);
+        let mut batch = ObservationBatch::empty(history, actions, generation.collect());
         let perspective = self.config.perspective;
         let rows = Rows {
             slots: &self.slots,
@@ -486,7 +531,7 @@ impl Slot {
             .then(|| format!("action {action} is not one of the {count} legal actions"))
     }
 
-    fn act(&mut self, action: usize, perspective: Perspective) -> crate::episode::Transition {
+    fn act(&mut self, action: usize, perspective: Perspective) -> Transition {
         let state = self.state.as_mut().expect("the slot was checked");
         let action = state.candidates[action].action;
         let transition = state

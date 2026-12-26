@@ -96,9 +96,13 @@ def gradients(learner: Learner[ModelInputs]) -> dict[str, Tensor]:
     return found
 
 
-def compare_gradients(device: torch.device, is_separate: bool = False) -> Difference:
+def compare_gradients(
+    device: torch.device,
+    is_separate: bool = False,
+    transitions: ChessTransitions | None = None,
+) -> Difference:
     """Compare loss, predictions, targets, and all gradients of one batch with the CPU."""
-    transitions = example_transitions()
+    transitions = transitions or example_transitions()
     results = []
     for place in (torch.device("cpu"), device):
         # The CPU is the reference and always computes the original layers.

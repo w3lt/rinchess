@@ -2,18 +2,24 @@
 
 use numpy::ndarray::{Array1, Array2, Array3};
 use numpy::{
-    Element, IntoPyArray, PyArray1, PyArray3, PyReadonlyArray1, PyReadonlyArray2,
+    Element, IntoPyArray, PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2,
     PyUntypedArrayMethods,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::pybacked::PyBackedBytes;
+use pyo3::types::{PyBytes, PyDict};
+use rayon::prelude::*;
 use rinchess_core::{DrawClaim, Position};
 use rinchess_rl::dataset::{self, Source, Split};
-use rinchess_rl::encode::{CONTEXT_FIELDS, CONTEXT_SIZE, CONTRACT_VERSION, NO_SQUARE, Perspective};
+use rinchess_rl::encode::{
+    ActionCode, CONTEXT_FIELDS, CONTEXT_SIZE, CONTRACT_VERSION, NO_SQUARE, Perspective,
+};
 use rinchess_rl::episode::{DrawPolicy, EndReason, EpisodeRules, EpisodeStart, Status};
+use rinchess_rl::record::{self, MoveCode, Record};
 use rinchess_rl::relations::{self, GEOMETRY_FIELDS, NOT_ALIGNED};
+use rinchess_rl::starts;
 use rinchess_rl::vector::{self, NO_ACTION, ObservationBatch, StepBatch, VectorConfig};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -108,6 +114,14 @@ fn parse_policy(name: &str) -> PyResult<DrawPolicy> {
     }
 }
 
+fn parse_perspective(name: &str) -> PyResult<Perspective> {
+    match name {
+        "actor" => Ok(Perspective::Actor),
+        "absolute" => Ok(Perspective::Absolute),
+        _ => Err(value_error("perspective must be 'actor' or 'absolute'")),
+    }
+}
+
 fn parse_split(name: &str) -> PyResult<Split> {
     let found = Split::ALL.into_iter().find(|split| split.as_str() == name);
     found.ok_or_else(|| value_error(format!("unknown split {name:?}")))
@@ -142,13 +156,7 @@ impl VectorEnv {
                 draw_policy: parse_policy(draw_policy)?,
                 max_plies,
             },
-            perspective: match perspective {
-                "actor" => Perspective::Actor,
-                "absolute" => Perspective::Absolute,
-                _ => {
-                    return Err(value_error("perspective must be 'actor' or 'absolute'"));
-                }
-            },
+            perspective: parse_perspective(perspective)?,
             history,
             workers,
         };
@@ -517,6 +525,211 @@ fn relation_features<'py>(
     Ok((attacks.into_pyarray(py), between.into_pyarray(py)))
 }
 
+/// The generator of all seeded decisions, see `rinchess_rl::rng`.
+#[pyclass(module = "rinchess_rl._native")]
+struct Rng(rinchess_rl::rng::Rng);
+
+#[pymethods]
+impl Rng {
+    /// Creates a generator for one purpose.
+    #[new]
+    fn new(seed: u64, stream: &str) -> Self {
+        Self(rinchess_rl::rng::Rng::for_stream(seed, stream))
+    }
+
+    /// Continues a sequence from the number in `state`.
+    #[staticmethod]
+    fn from_state(state: u64) -> Self {
+        Self(rinchess_rl::rng::Rng::new(state))
+    }
+
+    #[getter]
+    fn state(&self) -> u64 {
+        self.0.state()
+    }
+
+    /// Returns a uniform index below `bound`.
+    fn below(&mut self, bound: usize) -> PyResult<usize> {
+        if bound == 0 {
+            return Err(value_error("an empty range has no elements"));
+        }
+        Ok(self.0.below(bound))
+    }
+
+    /// Returns a uniform number in `[0, 1)`.
+    fn unit(&mut self) -> f64 {
+        self.0.unit()
+    }
+}
+
+/// The rules of an episode and how its players see it.
+#[derive(FromPyObject)]
+struct Rules(String, u32, String);
+
+impl Rules {
+    fn parse(&self) -> PyResult<(EpisodeRules, Perspective)> {
+        let rules = EpisodeRules {
+            draw_policy: parse_policy(&self.0)?,
+            max_plies: Some(self.1),
+        };
+        Ok((rules, parse_perspective(&self.2)?))
+    }
+}
+
+fn parse_moves(bytes: &[u8]) -> PyResult<Vec<MoveCode>> {
+    let (codes, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
+        return Err(value_error("moves take two bytes each"));
+    }
+    let codes = codes
+        .iter()
+        .map(|code| MoveCode::from_bits(u16::from_le_bytes(*code)));
+    Ok(codes.collect())
+}
+
+fn move_bytes<'py>(py: Python<'py>, moves: &[MoveCode]) -> Bound<'py, PyBytes> {
+    let bytes: Vec<u8> = moves
+        .iter()
+        .flat_map(|code| code.bits().to_le_bytes())
+        .collect();
+    PyBytes::new(py, &bytes)
+}
+
+/// Packed moves before the start and packed actions.
+type PackedRecord = (PyBackedBytes, PyBackedBytes);
+
+fn parse_record((moves, actions): &PackedRecord) -> PyResult<Record> {
+    let (codes, rest) = actions.as_chunks::<5>();
+    if !rest.is_empty() {
+        return Err(value_error("actions take five bytes each"));
+    }
+    Ok(Record {
+        moves: parse_moves(moves)?,
+        actions: codes.iter().copied().map(ActionCode::from_fields).collect(),
+    })
+}
+
+/// Replays records. Returns the reward, whether it was terminated or truncated, and
+/// the reason of each, or text about what is wrong.
+#[pyfunction]
+fn check_records(
+    py: Python<'_>,
+    records: Vec<PackedRecord>,
+    rules: Rules,
+    workers: usize,
+) -> PyResult<Vec<(Option<(f32, bool, bool, u8)>, String)>> {
+    let (rules, perspective) = rules.parse()?;
+    let records: Vec<Record> = records.iter().map(parse_record).collect::<PyResult<_>>()?;
+    let pool = pool(workers)?;
+    Ok(py.detach(|| {
+        let check = |one: &Record| match record::check(one, rules, perspective) {
+            Ok(last) => {
+                let is_terminated = matches!(last.status, Status::Terminated(_));
+                let reason = last.status.reason().map_or(0, |reason| reason as u8);
+                let end = (last.reward, is_terminated, !is_terminated, reason);
+                (Some(end), String::new())
+            }
+            Err(error) => (None, error.to_string()),
+        };
+        pool.install(|| records.par_iter().map(check).collect())
+    }))
+}
+
+type RowArrays<'py> = (
+    Bound<'py, PyDict>,
+    Bound<'py, PyArray1<i64>>,
+    Bound<'py, PyArray2<u8>>,
+    Bound<'py, PyDict>,
+    Bound<'py, PyDict>,
+);
+
+/// Rebuilds the transitions at some plies of some records.
+#[pyfunction]
+fn record_rows<'py>(
+    py: Python<'py>,
+    records: Vec<PackedRecord>,
+    requests: Vec<(usize, usize)>,
+    rules: Rules,
+    history: usize,
+    workers: usize,
+) -> PyResult<RowArrays<'py>> {
+    let (rules, perspective) = rules.parse()?;
+    if let Some((index, _)) = requests.iter().find(|(index, _)| *index >= records.len()) {
+        return Err(PyIndexError::new_err(format!("there is no record {index}")));
+    }
+    let records: Vec<Record> = records.iter().map(parse_record).collect::<PyResult<_>>()?;
+    let pool = pool(workers)?;
+    let found = py
+        .detach(|| pool.install(|| record::rows(&records, &requests, rules, perspective, history)));
+    let found = found.map_err(|(index, error)| value_error(format!("record {index}: {error}")))?;
+    let codes: Vec<u8> = found.codes.iter().flat_map(|code| code.fields()).collect();
+    let codes = Array2::from_shape_vec((requests.len(), 5), codes).map_err(value_error)?;
+    Ok((
+        observation(py, found.before)?,
+        found.action.into_pyarray(py),
+        codes.into_pyarray(py),
+        transition(py, found.step)?,
+        observation(py, found.after)?,
+    ))
+}
+
+/// Plays random moves from the initial position, or returns `None`.
+#[pyfunction]
+fn playout<'py>(
+    py: Python<'py>,
+    mut rng: PyRefMut<'py, Rng>,
+    depth: usize,
+    capture_weight: usize,
+    rules: Rules,
+) -> PyResult<Option<Bound<'py, PyBytes>>> {
+    if capture_weight == 0 {
+        return Err(value_error("every legal move needs a weight"));
+    }
+    let moves = starts::playout(&mut rng.0, depth, capture_weight, rules.parse()?.0);
+    Ok(moves.map(|moves| move_bytes(py, &moves)))
+}
+
+/// The numbers of the moves of a record that have replacements.
+#[pyfunction]
+fn decisions(record: PackedRecord, rules: Rules) -> PyResult<Vec<usize>> {
+    let (rules, perspective) = rules.parse()?;
+    starts::decisions(&parse_record(&record)?, rules, perspective).map_err(value_error)
+}
+
+/// The packed moves that could have been played instead at one ply.
+#[pyfunction]
+fn replacements<'py>(
+    py: Python<'py>,
+    record: PackedRecord,
+    ply: usize,
+    rules: Rules,
+) -> PyResult<Vec<Bound<'py, PyBytes>>> {
+    let (rules, perspective) = rules.parse()?;
+    let found = starts::replacements(&parse_record(&record)?, ply, rules, perspective);
+    let found = found.map_err(value_error)?;
+    Ok(found.iter().map(|&code| move_bytes(py, &[code])).collect())
+}
+
+/// The packed moves of a record up to a ply.
+#[pyfunction]
+fn continuation<'py>(
+    py: Python<'py>,
+    record: PackedRecord,
+    plies: usize,
+    rules: Rules,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let perspective = rules.parse()?.1;
+    let found = starts::continuation(&parse_record(&record)?, plies, perspective);
+    Ok(move_bytes(py, &found.map_err(value_error)?))
+}
+
+/// The FEN of a start, or an error if no episode can start there.
+#[pyfunction]
+fn start_fen(moves: PyBackedBytes, rules: Rules) -> PyResult<String> {
+    let position = record::start_position(&parse_moves(&moves)?, rules.parse()?.0);
+    Ok(position.map_err(value_error)?.to_fen())
+}
+
 /// The native part of `rinchess_rl`.
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -524,6 +737,14 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<VectorEnv>()?;
     module.add_class::<Dataset>()?;
     module.add_class::<Game>()?;
+    module.add_class::<Rng>()?;
+    module.add_function(wrap_pyfunction!(check_records, module)?)?;
+    module.add_function(wrap_pyfunction!(record_rows, module)?)?;
+    module.add_function(wrap_pyfunction!(playout, module)?)?;
+    module.add_function(wrap_pyfunction!(decisions, module)?)?;
+    module.add_function(wrap_pyfunction!(replacements, module)?)?;
+    module.add_function(wrap_pyfunction!(continuation, module)?)?;
+    module.add_function(wrap_pyfunction!(start_fen, module)?)?;
     module.add_function(wrap_pyfunction!(geometry, module)?)?;
     module.add_function(wrap_pyfunction!(relation_features, module)?)?;
     module.add("BatchError", py.get_type::<BatchError>())?;
