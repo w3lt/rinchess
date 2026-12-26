@@ -175,3 +175,12 @@ def test_targets_carry_no_gradient() -> None:
     no = torch.tensor([False])
     assert not following.requires_grad
     assert not negamax_targets(torch.zeros(1), no, no, following).requires_grad
+
+
+def test_a_color_that_is_always_better_contradicts_only_results() -> None:
+    # Why agents do not see the color: +c for White and -c for Black has no error at all
+    # while games go on.
+    value = torch.tensor([0.3, -0.3, 0.3, -0.3])  # White, Black, White, Black to move.
+    no = torch.zeros(4, dtype=torch.bool)
+    assert torch.equal(negamax_targets(torch.zeros(4), no, no, -value), value)
+    assert not torch.equal(negamax_targets(torch.zeros(4), ~no, no, torch.zeros(0)), value)

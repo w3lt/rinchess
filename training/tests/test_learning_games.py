@@ -10,6 +10,7 @@ torch = pytest.importorskip("torch")
 
 from mutants import mutant  # noqa: E402
 from rinchess_rl.learning import Learner, LearnerConfig, legal_argmax, targets  # noqa: E402
+from torch import Tensor  # noqa: E402
 from toy_games import (  # noqa: E402
     Edge,
     Game,
@@ -23,7 +24,6 @@ from toy_games import (  # noqa: E402
     train_tic_tac_toe,
     trap,
 )
-from torch import Tensor  # noqa: E402
 
 TIC_TAC_TOE = tic_tac_toe()
 LINES = ["012", "345", "678", "036", "147", "258", "048", "246"]

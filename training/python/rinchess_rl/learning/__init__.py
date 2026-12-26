@@ -1,7 +1,7 @@
 """Learning action values from games. Needs PyTorch.
 
-``Agent`` combines a network with what it may see, ``targets`` defines what it learns, and
-``Learner`` performs the updates.
+``Agent`` combines a network with what it may see, ``targets`` defines what it learns,
+``Learner`` performs the updates, and ``record_step`` turns moves into batches for it.
 """
 
 from rinchess_rl.learning.agent import Agent, InputPolicy, load_agent, save_agent
@@ -18,9 +18,18 @@ from rinchess_rl.learning.targets import (
     negamax_targets,
     select_values,
 )
+from rinchess_rl.learning.transitions import (
+    ChessTransitions,
+    ColorMeans,
+    mean_by_color,
+    record_step,
+    take_rows,
+)
 
 __all__ = [
     "Agent",
+    "ChessTransitions",
+    "ColorMeans",
     "InputPolicy",
     "Learner",
     "LearnerConfig",
@@ -30,7 +39,10 @@ __all__ = [
     "UpdateReport",
     "legal_argmax",
     "load_agent",
+    "mean_by_color",
     "negamax_targets",
+    "record_step",
     "save_agent",
     "select_values",
+    "take_rows",
 ]
