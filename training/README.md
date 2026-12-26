@@ -306,9 +306,9 @@ unsupported operations to the CPU silently (`PYTORCH_ENABLE_MPS_FALLBACK`) is di
 > `F.linear(x, weight) + bias` is correct, and so are all other operations that were
 > checked, including the gradients of `nn.Linear`. The check reports the defect and fails.
 > The test expects a failure only in virtual Macs, only for more than one row, and only if
-> the output lacks exactly the bias and all gradients are correct. It is unknown whether
-> real Macs are affected. **Run the check on the machine that will train before trusting
-> any result from `mps`.**
+> the output lacks exactly the bias and all gradients are correct. The networks passed on a
+> physical Mac, see below, so the defect did not show there. **Run the check on the machine
+> that will train before trusting any result from `mps`.**
 
 ### The networks
 
@@ -330,12 +330,17 @@ Inputs take two ways to the device: prepared on the CPU and then moved, or prepa
 gradients of both with the CPU. It also compares every prepared tensor: pieces, masks, and
 indices must be equal, and scaled relations may differ by 1e-6.
 
-Result on the virtual Mac described above, where the check fails as it should: with
+| Machine | `nn.Linear` as it is | Biases added separately |
+|---|---|---|
+| **Physical** M4 Pro | **all seven networks pass**, at most 1.4% of what is allowed | not needed |
+| Virtual M4 Pro | fails, because the bias is ignored | all seven pass, at most 1.5% |
+
+The physical result was reported by the owner of the repository, who ran the check there. The
+details below are from the virtual Mac, where the check fails as it should: with
 `nn.Linear`, values differ by up to 1.1 and gradients by up to 39. With biases added
 separately, the largest differences of all seven networks on both ways are 2.7e-6 for values and
 6.0e-6 for gradients, at most 1.5% of what is allowed. All tensors that `prepare` makes on `mps`
-are identical to those of the CPU. So nothing but the known defect was found. **No Mac with a real
-GPU has been checked yet.**
+are identical to those of the CPU. So nothing but the known defect was found.
 
 ## Benchmarks
 
@@ -345,6 +350,8 @@ uv run --locked python benchmarks/bench.py --dataset datasets/starts-10k       #
 uv run --locked python benchmarks/model_bench.py --device cpu                  # networks
 uv run --locked python benchmarks/model_bench.py --device mps
 ```
+
+**All numbers below were measured on a virtual machine**, not on physical hardware.
 
 The first two take less than a minute each, the last two several minutes; `--only sizes`,
 `memory`, or `ablations` runs one part. `--memory-limit` (in GiB) is a prediction and **no hard
@@ -458,7 +465,7 @@ actor, reward, end, and episode. Rows of the first three layouts find the next s
 Transfers to `mps` include two synchronizations and cost about 3 ms on this virtual GPU, whatever
 the size.
 
-### The networks
+### The networks, on the virtual machine
 
 Medians in milliseconds with the quartiles in brackets, FP32, H = 8, seed 0, three warm-up
 repetitions, then 0.3 to 0.5 s and at least 5 repetitions for each number, each row in its own
@@ -475,7 +482,7 @@ process, including Python and PyTorch. "Device snapshot" is what the driver hold
 measurements; it contains a reserve of about 1 GiB and is no peak, which `mps` does not
 report. "Kept for backward" is what live tensors add during one forward pass.
 
-#### Batches on the CPU
+#### Batches on the CPU, virtual machine
 
 | preset | boards | B | P | M | adapter, ms | inference, ms | boards/s | forward + backward, ms | boards/s | peak RSS, MiB |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -498,7 +505,7 @@ report. "Kept for backward" is what live tensors add during one forward pass.
 | base | mixed | 1 | 20 | 50 | 0.3 [0.3, 0.3] | 25.2 [24.9, 25.6] | 40 | 72.4 [71.9, 72.6] | 14 | 458 |
 | base | mixed | 8 | 32 | 50 | 0.7 [0.7, 0.7] | 80.4 [77.8, 82.5] | 100 | 268 [264, 288] | 30 | 768 |
 
-#### Batches on `mps`
+#### Batches on `mps`, virtual machine
 
 | preset | boards | B | P | M | adapter, ms | inference, ms | boards/s | forward + backward, ms | boards/s | peak RSS, MiB | device snapshot, MiB | kept for backward, MiB |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -524,7 +531,7 @@ report. "Kept for backward" is what live tensors add during one forward pass.
 Tiny with 256 boards and Small with 128 are at the limit of this machine: in an earlier run both ran
 out of memory, and here forward + backward takes 7 and 4 times as long as for half the batch.
 
-#### Ways to save memory, Small, B = 32
+#### Ways to save memory, Small, B = 32, virtual machine
 
 | variant | CPU inference, ms | CPU forward + backward, ms | CPU peak RSS, MiB | MPS inference, ms | MPS forward + backward, ms | MPS device snapshot, MiB | MPS kept for backward, MiB |
 |---:|---:|---:|---:|---:|---:|---:|---:|
@@ -533,7 +540,7 @@ out of memory, and here forward + backward takes 7 and 4 times as long as for ha
 | checkpoint | 121 [118, 121] | 532 [511, 541] | 526 | 34.0 [33.5, 34.3] | 240 [232, 241] | 1,214 | 63 |
 | pooled edges | 111 [105, 128] | 333 [328, 344] | 975 | 32.1 [32.0, 32.5] | 192 [190, 196] | 750 | 636 |
 
-#### Ablations, Small, B = 32, in ms
+#### Ablations, Small, B = 32, in ms, virtual machine
 
 "Operations" are multiplications and additions in matrix products, counted and not timed.
 Percentages compare with the default. Variants that equal the default are left out.
@@ -565,7 +572,7 @@ Percentages compare with the default. Variants that equal the default are left o
 | A10/relational-pooled-edges | 5,305,254 | 12.04 (96%) | 120 [114, 149] | 377 [356, 409] | 32.3 [31.7, 35.8] | 240 [226, 260] |
 | A11/standard | 5,238,565 | 12.56 (100%) | 134 [129, 137] | 389 [386, 396] | 33.4 [33.1, 33.7] | 198 [189, 208] |
 
-#### What limits the batch
+#### What limits the batch, virtual machine
 
 - What is kept for the backward pass grows linearly with the batch: about 20 MiB for each
   board with Small and 5.7 MiB with Tiny. Boards with fewer pieces need much less: endgames
