@@ -68,9 +68,11 @@ def play_generation(
                 numbers[game.id.pair] += 1
         driver.scripts = scripts
     episodes = driver.play(games, memory.rules, slots=128)
+    if {one.id for one in episodes} != {game.id for game in games}:
+        raise SystemExit("the games that were played are not those that were planned")
     played = describe_games(episodes)
     report = memory.commit(generation, episodes)
-    if report.insertions != 2 * played.plies or len({one.id for one in episodes}) != len(games):
+    if report.insertions != 2 * played.plies:
         raise SystemExit("a transition was lost or counted twice")
     print(
         f"generation {generation}: {len(games)} games, {played.plies} plies, "

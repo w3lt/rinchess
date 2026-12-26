@@ -33,6 +33,7 @@ from rinchess_rl.replay import (  # noqa: E402
     ReplayMemory,
     StaleHandleError,
     TransitionId,
+    pair_games,
     tiers,
 )
 
@@ -478,6 +479,17 @@ def test_one_wrong_game_changes_nothing(name: str) -> None:
     for agent in PAIR:
         assert rows(found.tiers(agent).historical) == rows(control.tiers(agent).historical)
         assert found.draw(agent, 40).ids == control.draw(agent, 40).ids
+
+
+def test_one_leg_is_accepted_and_a_missing_one_is_visible() -> None:
+    # A memory does not know the plan. Whoever has it compares the identities.
+    start = planned("f2f3 e7e5", generation=1)
+    games = pair_games([start])
+    found = memory(recent=20)
+    episode = play(start, "g2g4 d8h4", leg=1)
+    report = found.commit(1, [episode])
+    assert (report.games, report.insertions) == (1, 4)
+    assert {game.id for game in games} - {episode.id} == {games[0].id}
 
 
 def test_generations_only_go_forward() -> None:

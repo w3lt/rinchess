@@ -49,15 +49,13 @@ planner = Planner("example", rules, seed=0)
 
 def play(games: list[PlannedGame], generator: np.random.Generator) -> list[Episode]:
     """Play random moves. Here, the agents would choose."""
-    env = rules.environment(len(games))
-    recorder = Recorder(env, rules)
+    recorder = Recorder(rules.environment(len(games)), rules)
     observation = recorder.begin(dict(enumerate(games)))
     is_over = np.zeros(len(games), np.bool_)
     while not is_over.all():
         actions = generator.integers(np.maximum(observation.action_count, 1))
         actions[is_over] = NO_ACTION
-        result = env.step(actions, observation.generation)
-        recorder.record(observation, actions, result)
+        result = recorder.step(actions, observation.generation)  # Executes and records.
         observation = result.observation
         is_over |= result.done  # Only slots that acted can be done.
     return [recorder.finish(slot) for slot in range(len(games))]
@@ -95,14 +93,13 @@ provide that.
   leg 0 gives its first agent White. `TransitionId` adds the number of the played action, from 0.
   Moves before the start have no identity and are never a row. Slots of an environment do not
   occur. Games are ordered by this tuple.
-- **`Recorder`** binds a slot to its planned start. It accepts only steps that continue the game
-  of a slot, ignores slots that did not act, and has to `finish` a game before the slot can
-  begin another one.
-- **`commit`** checks all games of a generation before it changes anything: names, pairs, rules,
-  purpose, both legs, every move and action, and the end. If anything is wrong, it raises
-  `EpisodeError`, and memories, counters, and random numbers are as before. A generation is
-  committed once, and numbers of generations ascend. One leg alone is accepted, but
-  the caller then has lost a game: compare `CommitReport.games` with what was planned.
+- **`Recorder`** binds a slot to its planned start and executes the actions itself: `step` has the
+  arguments and the result of `VectorChessEnv.step`. So nobody can report another action than
+  the one that was played. If anything else steps or resets a slot, its game cannot go on. A game has
+  to `finish` before its slot can begin another one.
+- **`commit`** checks all games of a generation before it changes anything. If anything is wrong,
+  it raises `EpisodeError`, and memories, counters, and random numbers are as before. A generation
+  is committed once, and numbers of generations ascend.
 - **`materialize`** returns `ChessTransitions` that equal those of `record_step` at the time of the
   game in all values, in the order of the draw, with duplicates. The arrays belong to the caller.
   Only `generation` differs: it is `ply + 1` before and `ply + 2` after the action, and is no
@@ -110,6 +107,37 @@ provide that.
 
 A network never sees names, sources, parents, distances, or results. They are not in
 `ChessTransitions`, except for the reward, the flags, and the reason, which are not inputs.
+
+### What `commit` checks, and what it trusts
+
+| Claim of a game | Checked by `commit` |
+|---|---|
+| run, seed, generation, agents, rules, purpose, schema, both legs have the same start | yes |
+| every move before the start and every action is legal, the end and the reward are right | yes, by playing the game again |
+| the parent of a derived start exists and may be one | yes, it must be among the games that `freeze` returns now |
+| replacement, distance, and all moves of a derived start | yes, the start is derived again |
+| the moves of a `random` or `capture-biased` start come from the seed | **no**, only that they are legal |
+| `fallback` and `attempts` | **no** |
+| the named agents chose the actions | **no** |
+| all planned games are there | **no**, see below |
+
+This finds errors of a program. It is no protection against somebody who can change the program. For
+the unchecked claims about starts, plan again: `Planner.plan` with the same view and configuration
+returns equal starts.
+
+A parent is only certain to be there as long as nothing was committed after `freeze`. So **commit
+a generation before anything else**. Otherwise its derived starts can be rejected.
+
+**One game of a start is accepted without the other one**, because a memory does not know the plan.
+It could notice a missing leg, but not that both are missing, so a check here would promise too much.
+Lost games are seldom lost at random: long ones are more likely to be missing, and without its
+partner a game favors one color. Whoever plays a generation must therefore compare the identities:
+
+```text
+{episode.id for episode in episodes} == {game.id for game in pair_games(starts)}
+```
+
+`examples/replay_check.py` does this, and the population runner of phase IV-C.3 will have to.
 
 ## Memories
 
@@ -229,7 +257,9 @@ for `mps` from `--quick`. All seeds are 0, games are random with `PILOT_RULES`, 
 has 3 calls of warm-up and at least 5 repeats, and the device is synchronized. Times are the median
 and the 95th percentile in ms. They say nothing about the speed or the success of training.
 
-### A generation of 240 games and 64,714 plies
+### A generation of 240 games
+
+The last three rows are for 66,086 plies.
 
 | Stage | median | p95 |
 |---|---:|---:|
@@ -239,8 +269,9 @@ and the 95th percentile in ms. They say nothing about the speed or the success o
 | plan 20 `capture-biased` starts | 1.0 | 1.7 |
 | plan 20 `alternative` starts, 192 parents | 6.6 | 7.2 |
 | plan 20 `reverse` starts, 192 parents | 1.5 | 1.9 |
-| verify all games | 6.9 | 13.0 |
-| `commit`, 129,428 insertions, with this verification | 39.9 | 45.4 |
+| verify all games | 6.5 | 9.0 |
+| derive 24 starts from their parents again | 3.4 | 4.0 |
+| `commit`, 132,172 insertions, with all checks | 43.3 | 44.1 |
 
 ### A batch
 
