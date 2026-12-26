@@ -54,6 +54,9 @@ def test_variants_differ_only_in_what_is_compared() -> None:
 
     baseline = differing(ablation("A0", "squares"), ablation("A1", "pieces-and-space"))
     assert baseline == {"backbone", "gated_influence"}
+    control = ablation("A1", "pieces-and-space-softmax")
+    assert differing(ablation("A0", "squares"), control) == {"backbone"}
+    assert options("A1", "pieces-and-space", "pieces-and-space-softmax") == {"gated_influence"}
     assert options("A2", "bias-off", "full") == {"explicit_bias"}
     assert options("A3", "no-edges", "nodes") == {"dynamic_edges", "edge_nodes"}
     assert options("A4", "nodes", "nodes+composition") == {"edge_composition"}
@@ -179,6 +182,32 @@ def test_a_dead_module_is_found_beside_inactive_ones() -> None:
     wrong = wrong_modules(reports, without_influence(reports, config))
     assert "blocks.0.influence.value" in wrong
     assert all(name.startswith("blocks.0.influence.") for name in wrong)
+
+
+def test_the_softmax_control_has_no_gates() -> None:
+    names = {
+        variant: {name for name, _ in build_model(config, seed=0).named_parameters()}
+        for variant, config in VARIANTS.items()
+        if variant.startswith("A1/")
+    }
+    removed = names["A1/pieces-and-space"] - names["A1/pieces-and-space-softmax"]
+    assert names["A1/pieces-and-space-softmax"] < names["A1/pieces-and-space"]
+    assert removed
+    assert all(".influence.gate_" in name for name in removed)
+
+
+@pytest.mark.parametrize(
+    ("experiment", "variant", "expected"),
+    [
+        ("A0", "squares", 2_350_402),
+        ("A1", "pieces-and-space-softmax", 4_656_298),
+        ("A1", "pieces-and-space", 4_774_582),
+    ],
+)
+def test_the_documented_sizes_of_the_first_comparison(
+    experiment: str, variant: str, expected: int
+) -> None:
+    assert parameter_count(build_model(ablation(experiment, variant), seed=0)) == expected
 
 
 def test_features_that_are_excluded_cannot_leak() -> None:

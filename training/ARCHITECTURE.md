@@ -181,7 +181,7 @@ named here; `ModelConfig.resolved()` returns the complete configuration to be re
 
 | ID | Variants | Everything else |
 |---|---|---|
-| A0, A1 | 64 squares that attend to each other, or pieces and squares | no pairs, direct decoder |
+| A0, A1 | 64 squares that attend to each other; pieces and squares, without (`pieces-and-space-softmax`) or with the gated sum | no pairs, direct decoder |
 | A2 | bias off; `tokens`, `geometry`, `attacks`, `geometry+attacks`, `full` | no pairs |
 | A3 | no pairs, or pairs with nodes only | |
 | A4 | nodes, or nodes and composition | no feedback to pairs |
@@ -196,14 +196,52 @@ named here; `ModelConfig.resolved()` returns the complete configuration to be re
 What to keep in mind when results are interpreted:
 
 - **A0** has global tokens too, which read only squares, and its squares contain the current
-  piece. Its moving piece is a projection of the source square. It has no influence module, so
-  it differs from A1 in more than the kind of tokens.
+  piece. Its moving piece is a projection of the source square. See the next section for how it
+  differs from A1.
 - **A2:** without geometry the geometry MLP is off as well, so `tokens` and `attacks` differ
   from the others in the vectors of squares too. Files, ranks, and the kinds of pieces remain,
   so relations can still be *learned*. Only the explicit inputs are removed.
 - **A3** also removes what the global tokens and the actions read from pairs.
 - **A8** changes the number of parameters, because paired heads share theirs.
 - None of these isolates the effect of leaving out pairs of empty squares.
+
+### A0 against A1
+
+`A1/pieces-and-space-softmax` differs from `A0/squares` in the single option `backbone`, and
+`A1/pieces-and-space` adds the gated sum. So A0 → softmax → gates separates the change of the
+backbone from that of the gated sum. The first step is still no controlled experiment on the kind
+of tokens alone, because one option replaces the whole block:
+
+| | A0 | A1, softmax | A1 |
+|---|---:|---:|---:|
+| Parameters of `tiny` | 353,586 | 645,654 | 660,804 |
+| Parameters of `small` | 2,350,402 | 4,656,298 | 4,774,582 |
+| Parameters of `base` | 11,879,586 | 24,104,706 | 24,730,514 |
+| Attentions between tokens of the board in a block | 1 | 3 | 3 |
+| Attentions from these tokens to the global ones in a block | 1 | 2 | 2 |
+| Feed-forward layers of these tokens in a block | 1 | 2 | 2 |
+| Gated sums in a block | 0 | 0 | 1 |
+
+- **Size:** with `small`, A1 has 1.98 times the parameters of A0 without gates and 2.03 times with
+  them. More playing strength could come from that alone.
+- **Width:** A0 keeps everything about the board in 64 squares of width `S`. A1 also has pieces of
+  width `D = 2S`.
+- **Depth:** in a block of A1, pieces read pieces, squares read pieces, and pieces read squares, one
+  after the other. In A0, squares read squares once. So the same number of blocks computes more
+  steps in A1.
+- **Pairs:** the attention of A0 has explicit biases for all 64 × 64 pairs of squares. A1 has them
+  only for pairs with a piece, and no attention between two empty squares.
+- **Heads:** half of the heads with which squares read pieces in A1 see only own or only
+  opposing pieces. A0 has no such masks.
+- **Current position:** the squares of A0 contain the piece on them from the start. Those of A1
+  only learn of it by reading the pieces.
+- **Readout:** both use the direct decoder. But global tokens read pieces and squares in A1, and
+  only squares in A0, and the moving piece of an action is its token in A1 and a projection of its
+  source square in A0.
+
+A network with the same number of parameters would need other widths or numbers of blocks. No
+variant here does that. Results of A0 and A1 should therefore be reported together with their
+parameters and operations.
 
 Contradictory options are errors, for example a geometry MLP without geometry, a bias without
 channels, or feedback to pairs without feedback.

@@ -41,7 +41,11 @@ EXPERIMENTS: Mapping[str, Experiment] = MappingProxyType(
         ),
         "A1": Experiment(
             "Pieces and squares as separate streams, with the readout of A0",
-            {"pieces-and-space": _SIMPLE},
+            {
+                "pieces-and-space": _SIMPLE,
+                # A0 has no gated sum either, so this one differs in fewer mechanisms from it.
+                "pieces-and-space-softmax": {**_SIMPLE, "gated_influence": False},
+            },
         ),
         "A2": Experiment(
             "Explicit relations, without dynamic edges",
