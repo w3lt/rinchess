@@ -1,6 +1,9 @@
 """All planned comparisons run, and nothing in them is dead."""
 
+import math
 import re
+from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +25,8 @@ from rinchess_rl.model import (  # noqa: E402
     preset,
     save_model,
 )
-from rinchess_rl.model.diagnostics import probe_loss  # noqa: E402
+from rinchess_rl.model.diagnostics import LayerReport, probe_loss  # noqa: E402
+from torch.nn.attention import SDPBackend, sdpa_kernel  # noqa: E402
 
 VARIANTS = all_ablations("tiny")
 
@@ -63,21 +67,118 @@ def test_variants_differ_only_in_what_is_compared() -> None:
     assert options("A11", "standard", "dueling") == {"head"}
 
 
+def without_influence(reports: Mapping[str, LayerReport], config: ModelConfig) -> set[str]:
+    """Return the modules that cannot change any result, whatever their parameters are.
+
+    A softmax over one token is always 1, whatever is asked of it. So with one global token
+    these are exactly the queries and keys of attention to the global tokens.
+    """
+    if config.global_tokens > 1:
+        return set()
+    reads = r"\w*(feedback|exchange)\.(norm|attention\.query|attention\.source\.key)"
+    reads += r"|reads\.globals\.(query|source\.key)|pool(\.read\.(query|source\.key))?"
+    return {name for name in reports if re.search(rf"\.({reads})$", name)}
+
+
+def rounding_of(reports: Mapping[str, LayerReport]) -> float:
+    """Return one unit of rounding of the gradient of all parameters together.
+
+    The derivative of a softmax over one token is a difference of equal numbers. Some
+    kernels of PyTorch round them differently, depending on the processor and the width of a
+    head, so instead of 0 a few billionths of the complete gradient can remain.
+    """
+    norms = [r.gradient_norm for r in reports.values() if math.isfinite(r.gradient_norm)]
+    return float(torch.finfo(torch.float32).eps) * math.hypot(*norms)
+
+
+def wrong_modules(reports: Mapping[str, LayerReport], inactive: set[str]) -> set[str]:
+    """Return modules that are dead or infinite, or inactive with more than rounding.
+
+    Rounding is accepted only for ``inactive`` modules. All others must be healthy.
+    """
+    limit = rounding_of(reports)
+    wrong = set()
+    for name, report in reports.items():
+        if name not in inactive:
+            is_right = report.is_healthy
+        else:
+            numbers = (report.activation_rms, report.activation_max, report.gradient_norm)
+            is_right = all(map(math.isfinite, numbers)) and report.gradient_norm <= limit
+        if not is_right:
+            wrong.add(name)
+    return wrong
+
+
 def test_everything_that_is_enabled_works(config: ModelConfig) -> None:
     inputs = prepare(ordinary()[1], config, perspective="actor")
     reports = diagnose(build_model(config, seed=0), inputs)
-    sick = {name for name, report in reports.items() if not report.is_healthy}
-    if config.global_tokens == 1:
-        # A softmax over one token is always 1, whatever is asked of it. So exactly the
-        # queries and keys of attention to the global tokens get no gradient.
-        reads = r"\w*(feedback|exchange)\.(norm|attention\.query|attention\.source\.key)"
-        reads += r"|reads\.globals\.(query|source\.key)|pool(\.read\.(query|source\.key))?"
-        assert sick == {name for name in reports if re.search(rf"\.({reads})$", name)}
-        model = build_model(config, seed=0)
-        probe_loss(model(inputs), inputs.legal_mask).backward()  # type: ignore[no-untyped-call]
-        assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
-    else:
-        assert not sick
+    assert not wrong_modules(reports, without_influence(reports, config))
+
+
+# On the CPU of a Mac, only the wider heads of "small" show rounding. Elsewhere "tiny" does.
+@pytest.mark.parametrize("base", ["tiny", "small"])
+def test_only_attention_to_a_single_token_is_inactive(base: str) -> None:
+    config = ablation("A6", "K=1", base)
+    inputs = prepare(ordinary()[1], config, perspective="actor")
+    reports = diagnose(build_model(config, seed=0), inputs)
+    inactive = without_influence(reports, config)
+    assert inactive
+    assert not wrong_modules(reports, inactive)
+    # The gradients alone lead to the same modules: no other one is that small.
+    limit = rounding_of(reports)
+    assert {name for name, r in reports.items() if r.gradient_norm <= limit} == inactive
+    # Without optimized kernels nothing is rounded, and the gradients are exactly zero.
+    with sdpa_kernel(SDPBackend.MATH):
+        reports = diagnose(build_model(config, seed=0), inputs)
+    assert {name for name, report in reports.items() if not report.is_healthy} == inactive
+    assert all(reports[name].gradient_norm == 0 for name in inactive)
+
+
+@pytest.mark.parametrize(("variant", "is_inactive"), [("K=1", True), ("K=4", False)])
+def test_inactive_parameters_do_not_change_values(variant: str, is_inactive: bool) -> None:
+    config = ablation("A6", variant, "tiny")
+    inputs = prepare(ordinary()[1], config, perspective="actor")
+    model = build_model(config, seed=0).eval()
+    generator = torch.Generator().manual_seed(1)
+    names = without_influence(diagnose(model, inputs), ablation("A6", "K=1", "tiny"))
+    with torch.no_grad():
+        expected = model(inputs)
+        for name in names:
+            for parameter in model.get_submodule(name).parameters(recurse=False):
+                parameter.copy_(torch.randn(parameter.shape, generator=generator))
+        found = model(inputs)
+    assert torch.allclose(found, expected, rtol=1e-5, atol=1e-5) == is_inactive
+
+
+def test_rounding_is_accepted_only_where_nothing_can_be_learned() -> None:
+    good = LayerReport(1, 1.0, 1.0, 100.0)
+    # The largest remainder that was seen, with PyTorch 2.16.0+cpu on Linux.
+    rounded = replace(good, gradient_norm=9.59e-7)
+    assert not wrong_modules({"active": good, "inactive": rounded}, {"inactive"})
+    assert not wrong_modules(
+        {"active": good, "inactive": replace(good, gradient_norm=0.0)}, {"inactive"}
+    )
+    for bad in (
+        replace(good, gradient_norm=1e-3),
+        replace(good, gradient_norm=math.nan),
+        replace(good, gradient_norm=math.inf),
+        replace(good, activation_max=math.inf),
+    ):
+        assert wrong_modules({"active": good, "inactive": bad}, {"inactive"}) == {"inactive"}
+    for bad in (replace(good, gradient_norm=0.0), replace(good, gradient_norm=math.nan)):
+        assert wrong_modules({"active": good, "dead": bad}, {"inactive"}) == {"dead"}
+
+
+def test_a_dead_module_is_found_beside_inactive_ones() -> None:
+    config = VARIANTS["A6/K=1"]
+    inputs = prepare(ordinary()[1], config, perspective="actor")
+    model: Any = build_model(config, seed=0)
+    with torch.no_grad():
+        model.blocks[0].influence.output.weight.zero_()
+    reports = diagnose(model, inputs)
+    wrong = wrong_modules(reports, without_influence(reports, config))
+    assert "blocks.0.influence.value" in wrong
+    assert all(name.startswith("blocks.0.influence.") for name in wrong)
 
 
 def test_features_that_are_excluded_cannot_leak() -> None:

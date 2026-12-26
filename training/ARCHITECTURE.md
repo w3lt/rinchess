@@ -169,7 +169,9 @@ Values are not bounded and 0 for padding.
 
 With `K = 1` a softmax over the global tokens is constant, so the queries and keys of every
 attention *to* them get a gradient of zero. That is no defect, but such a network has unused
-parameters.
+parameters. Some attention kernels of PyTorch leave rounding instead of an exact zero, a few
+billionths of the complete gradient, depending on the processor and the width of a head.
+`diagnose` reports the numbers as they are.
 
 ## Comparisons
 
@@ -213,5 +215,8 @@ channels, or feedback to pairs without feedback.
 - All general tests run for every kind of backbone, decoder, and head: single boards against
   mixed batches, permuted and padded actions, padded pieces with nonsense in them, terminal
   and inactive rows, castling, en passant, promotions, both kinds of claims, 427 actions.
-- For all variants on `tiny`, every module must get a finite gradient that is not zero.
+- For all variants on `tiny`, every module must get a finite gradient that is not zero. Only
+  with K = 1, the queries and keys named above must instead stay within one unit of rounding
+  of the complete gradient, be exactly zero with the plain (`MATH`) kernel, and not change any
+  value when they are replaced by random numbers.
 - `examples/model_check.py` compares devices with the CPU.
