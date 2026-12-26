@@ -106,16 +106,19 @@ class QNetwork(nn.Module):
 
 
 def build_model(config: ModelConfig, *, seed: int | None = None) -> QNetwork:
-    """Create a network on the CPU.
+    """Create a network on the CPU, even if another device is the default.
 
     With a seed, the parameters depend only on it and the configuration, and the global
-    random state stays as it was.
+    random states of all devices stay as they were. Without one, the parameters come from
+    the global random state of the CPU.
     """
-    if seed is None:
-        return QNetwork(config)
-    with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(seed)
-        return QNetwork(config)
+    with torch.device("cpu"):
+        if seed is None:
+            return QNetwork(config)
+        with torch.random.fork_rng(devices=[]):
+            # Not `torch.manual_seed`, which also seeds every accelerator.
+            torch.default_generator.manual_seed(seed)
+            return QNetwork(config)
 
 
 def parameter_count(network: nn.Module) -> int:

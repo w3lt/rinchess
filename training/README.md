@@ -195,13 +195,13 @@ Values must be compared with `legal_mask`: they may all be negative, and padding
 | Call | Effect |
 |---|---|
 | `preset(name, **changes)` | a configuration; contradictory options are errors |
-| `build_model(config, seed=...)` | a new network on the CPU |
+| `build_model(config, seed=...)` | a new network on the CPU; with a seed, no global random state changes on any device |
 | `prepare(observation, config, device, perspective=...)` | all tensors that the network needs |
 | `model(inputs)`, `model.evaluate(inputs)` | the values, or also V and the advantages |
 | `select_greedy(q, legal_mask)` | the best legal actions for `step` |
 | `ablation("A6", "K=8", "tiny")`, `all_ablations()` | the planned comparisons |
 | `diagnose(model, inputs)` | sizes of activations and gradients of every layer |
-| `save_model(model, path)`, `load_model(path)` | parameters with their configuration |
+| `save_model(model, path)`, `load_model(path)` | parameters with their configuration; global random states stay as they were |
 
 ```python
 from rinchess_rl import VectorChessEnv

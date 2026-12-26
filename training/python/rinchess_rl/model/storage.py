@@ -6,7 +6,7 @@ import torch
 
 from rinchess_rl._native import CONTRACT_VERSION
 from rinchess_rl.model.config import ModelConfig
-from rinchess_rl.model.network import QNetwork
+from rinchess_rl.model.network import QNetwork, build_model
 
 
 def save_model(model: QNetwork, path: str | PathLike[str]) -> None:
@@ -20,10 +20,15 @@ def save_model(model: QNetwork, path: str | PathLike[str]) -> None:
 
 
 def load_model(path: str | PathLike[str], device: torch.device | str = "cpu") -> QNetwork:
-    """Read a file of ``save_model``. The file cannot run code."""
+    """Read a file of ``save_model``. The file cannot run code.
+
+    The global random states of all devices stay as they were.
+    """
     state = torch.load(path, map_location="cpu", weights_only=True)
     if state["contract"] != CONTRACT_VERSION:
         raise ValueError(f"the tensor contract is {CONTRACT_VERSION}, not {state['contract']}")
-    model = QNetwork(ModelConfig.from_dict(state["config"]))
+    # The seed does not matter, because every parameter is replaced. It only keeps the
+    # initialization from using up global random numbers.
+    model = build_model(ModelConfig.from_dict(state["config"]), seed=0)
     model.load_state_dict(state["parameters"])
     return model.to(device)
