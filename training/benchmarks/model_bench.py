@@ -77,10 +77,11 @@ def boards(kind: str, batch: int) -> Observation:
 
 def finish(device: str) -> None:
     """Wait until a device has done everything."""
-    if device == "mps":
+    used = torch.device(device)  # Such as cuda:1.
+    if used.type == "mps":
         torch.mps.synchronize()
-    elif device == "cuda":
-        torch.cuda.synchronize()
+    elif used.type == "cuda":
+        torch.cuda.synchronize(used)
 
 
 def measure(function: Callable[[], object], device: str, seconds: float) -> list[float]:

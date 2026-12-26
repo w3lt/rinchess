@@ -17,7 +17,7 @@ def test_there_are_examples() -> None:
 def test_example(
     example: str, dataset_directory: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if "rinchess_rl.model" in example:
+    if "import torch" in example or "rinchess_rl.model" in example:
         pytest.importorskip("torch")
     # The examples refer to a dataset with the name from the instructions.
     (tmp_path / "datasets").mkdir()

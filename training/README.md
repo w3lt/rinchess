@@ -6,8 +6,9 @@ exact meaning of episodes, arrays, and datasets is defined in
 [the architecture document](../crates/rinchess-rl/ARCHITECTURE.md).
 
 The networks that estimate the value of every legal action are in `rinchess_rl.model`, and
-[ARCHITECTURE.md](ARCHITECTURE.md) defines them. They are not trained, and there is no
-training loop yet.
+[ARCHITECTURE.md](ARCHITECTURE.md) defines them. `rinchess_rl.learning` updates one network
+from transitions, see [LEARNING.md](LEARNING.md). No network is trained, and nothing collects
+games for training yet.
 
 ## Setup
 
@@ -24,7 +25,8 @@ uv run --locked pytest                               # about half a minute
 Run the second command again after changes to Rust code and after every `uv sync`, which
 removes the extension.
 
-PyTorch is optional. Only `rinchess_rl.tensors` and `rinchess_rl.model` import it. For an installation without it
+PyTorch is optional. Only `rinchess_rl.tensors`, `rinchess_rl.model`, and
+`rinchess_rl.learning` import it. For an installation without it
 and without all tools, build a wheel, because `maturin develop` would install them again:
 
 ```sh
@@ -216,6 +218,38 @@ assert "blocks.0.influence.gate_key" in reports
 assert all(report.gradient_norm >= 0 for report in reports.values())
 ```
 
+## One update
+
+```python
+import torch
+
+from rinchess_rl import Start, VectorChessEnv
+from rinchess_rl.learning import Agent, Learner, mean_by_color, record_step
+from rinchess_rl.model import build_model, preset, select_greedy
+
+agent = Agent(build_model(preset("tiny"), seed=0))  # Hides the absolute color.
+learner = Learner(agent)
+
+env = VectorChessEnv(2, max_plies=1, history=8)
+observation = env.reset([Start(moves="f2f3 e7e5 g2g4"), Start()])
+inputs = agent.prepare(observation, perspective=env.perspective)
+with torch.no_grad():
+    actions = select_greedy(agent(inputs), inputs.legal_mask).numpy()
+actions[0] = env.action_names(0).index("d8h4")  # Checkmate.
+result = env.step(actions, observation.generation)
+
+transitions = record_step(observation, actions, result, perspective=env.perspective)
+report = learner.update(transitions.encode(agent))
+assert report.targets[0] == 1  # Final, unlike the cutoff in the other row.
+assert (report.update, report.learning_rate) == (1, 3e-5)
+print(mean_by_color(report.state_values, transitions.side))
+```
+
+Always evaluate the `Agent` and not its network, so that it sees the same in training and in
+play. `save_agent` and `load_agent` keep the input policy. [LEARNING.md](LEARNING.md) defines
+the targets, the order of an update, and what makes a learner invalid. If a step fails, every
+`Agent` with this network raises `InvalidNetworkError`, so give a player its own copy.
+
 ## Starting positions
 
 ```sh
@@ -332,7 +366,7 @@ indices must be equal, and scaled relations may differ by 1e-6.
 
 | Machine | `nn.Linear` as it is | Biases added separately |
 |---|---|---|
-| **Physical** M4 Pro | **all seven networks pass**, at most 1.4% of what is allowed | not needed |
+| **Physical** Apple M5, 16 GB | **all seven networks pass**, at most 1.4% of what is allowed | not needed |
 | Virtual M4 Pro | fails, because the bias is ignored | all seven pass, at most 1.5% |
 
 The physical result was reported by the owner of the repository, who ran the check there. The
@@ -349,9 +383,11 @@ cargo bench -p rinchess-rl                                                     #
 uv run --locked python benchmarks/bench.py --dataset datasets/starts-10k       # Python
 uv run --locked python benchmarks/model_bench.py --device cpu                  # networks
 uv run --locked python benchmarks/model_bench.py --device mps
+uv run --locked python benchmarks/learner_bench.py --device cpu                # one update
 ```
 
 **All numbers below were measured on a virtual machine**, not on physical hardware.
+[LEARNING.md](LEARNING.md) contains times of an update on a physical Mac.
 
 The first two take less than a minute each, the last two several minutes; `--only sizes`,
 `memory`, or `ablations` runs one part. `--memory-limit` (in GiB) is a prediction and **no hard
@@ -601,8 +637,9 @@ uv run --locked mypy
 |---|---|
 | `python/rinchess_rl/` | the package; `_native.pyi` describes the extension |
 | `python/rinchess_rl/model/` | the networks, see [ARCHITECTURE.md](ARCHITECTURE.md) |
+| `python/rinchess_rl/learning/` | the learner, see [LEARNING.md](LEARNING.md) |
 | `configs/` | datasets and opening families for training |
-| `examples/` | random play and the checks of devices |
+| `examples/` | random play, exact small games, and the checks of devices |
 | `benchmarks/` | measurements |
 | `tests/` | among others, a comparison with python-chess, which is only used there |
 

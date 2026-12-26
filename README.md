@@ -32,9 +32,11 @@ from the approach and not from the rules implementation.
   and a Python package for NumPy and PyTorch.
 - **Phase IV-B, the networks**, is complete: a relational transformer that estimates the
   value of every legal action, a baseline, and the variants for planned comparisons.
+- **Phase IV-C, learning from games**, has begun: one learner with exact targets and
+  checks. Nothing collects games for it yet.
 
-The networks are not trained, and there is no training yet. There is also no parallel
-search, opening book, or endgame tablebase.
+The networks are not trained. There is also no parallel search, opening book, or endgame
+tablebase.
 
 ## Workspace
 
@@ -63,7 +65,7 @@ rinchess/
 
 `rinchess-uci` and `rinchess-arena` depend on `rinchess-search`, and all of them on
 `rinchess-core`. `rinchess-rl` depends only on the core. The design is explained in one
-document per crate, and one for the networks:
+document per crate, and two for the Python package:
 
 - [crates/rinchess-core/ARCHITECTURE.md](crates/rinchess-core/ARCHITECTURE.md),
 - [crates/rinchess-search/ARCHITECTURE.md](crates/rinchess-search/ARCHITECTURE.md),
@@ -72,7 +74,8 @@ document per crate, and one for the networks:
   with the tournament rules and the statistics,
 - [crates/rinchess-rl/ARCHITECTURE.md](crates/rinchess-rl/ARCHITECTURE.md), with the
   episodes, the tensor contract, and the dataset format,
-- [training/ARCHITECTURE.md](training/ARCHITECTURE.md), with the networks.
+- [training/ARCHITECTURE.md](training/ARCHITECTURE.md), with the networks, and
+  [training/LEARNING.md](training/LEARNING.md), with the learner.
 
 ## Playing against RinChess
 

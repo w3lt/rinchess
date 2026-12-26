@@ -8,7 +8,8 @@ tensors they read in
 The question behind them is whether an agent can learn what a square is worth in context,
 from the geometry of the board, the pieces, and their interactions. Therefore all 64 squares
 stay visible until an action is scored, also empty ones, and no material values, tactical
-motifs, or bonuses for squares are given. **Nothing is trained yet.** The architecture alone
+motifs, or bonuses for squares are given. **Nothing is trained yet**; the learner is defined in
+[LEARNING.md](LEARNING.md). The architecture alone
 says nothing about what a network learns, and names such as "influence" describe the
 computation only.
 
@@ -28,7 +29,7 @@ Observation ── prepare ──> ModelInputs ──> encoders ──> L blocks
 | `backbone` | one block, the global tokens, and the baseline A0 |
 | `decoder` | actions, both decoders, both heads, greedy selection |
 | `network` | the complete network and the factory |
-| `ablations`, `diagnostics`, `storage` | comparisons, sizes of activations and gradients, files |
+| `ablations`, `diagnostics`, `storage`, `validity` | comparisons, sizes of activations and gradients, files, marks on networks in an unknown state |
 
 ## Symbols
 

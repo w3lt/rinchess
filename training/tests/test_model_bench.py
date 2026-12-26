@@ -195,3 +195,30 @@ def test_the_program_fails_after_a_lack_of_memory(
     # The variants have equal batches and are independent of each other.
     assert len(ran) == len(model_bench.MEMORY_OPTIONS)
     assert capsys.readouterr().out.count("failed: OutOfMemoryError") == len(ran)
+
+
+@pytest.mark.parametrize(
+    ("device", "expected"),
+    [
+        ("cpu", []),
+        ("mps", ["mps"]),
+        ("mps:0", ["mps"]),
+        ("cuda", [torch.device("cuda")]),
+        ("cuda:0", [torch.device("cuda:0")]),
+        ("cuda:1", [torch.device("cuda:1")]),
+    ],
+)
+def test_the_device_that_was_used_is_synchronized(
+    device: str, expected: list[object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without the hardware: only which function is called, and with which device.
+    waited: list[object] = []
+    monkeypatch.setattr(torch.mps, "synchronize", lambda: waited.append("mps"))
+    monkeypatch.setattr(torch.cuda, "synchronize", waited.append)
+    model_bench.finish(device)
+    assert waited == expected
+    waited.clear()
+    monkeypatch.setattr(model_bench, "WARMUP", 1)
+    monkeypatch.setattr(model_bench, "MINIMUM", 2)
+    model_bench.measure(lambda: waited.append("work"), device, 0)
+    assert waited == ["work", *expected, *(["work", *expected] * 2)]
