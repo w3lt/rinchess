@@ -1,6 +1,6 @@
 //! Generated starts against slow definitions that work on moves as text.
 
-use rinchess_core::Game;
+use rinchess_core::{Game, MoveKind};
 use rinchess_rl::encode::Perspective;
 use rinchess_rl::episode::{DrawPolicy, Episode, EpisodeRules, EpisodeStart};
 use rinchess_rl::record::{MoveCode, Record, start_position};
@@ -43,9 +43,10 @@ fn is_playable(moves: &[String], rules: EpisodeRules) -> bool {
 
 #[test]
 fn a_playout_follows_the_weights_in_the_documented_order() {
+    let mut special = std::collections::BTreeSet::new();
     for weight in [1, 4] {
-        for seed in 0..30 {
-            let depth = 1 + seed as usize * 2;
+        for seed in 0..60 {
+            let depth = 1 + seed as usize * 3;
             let found = playout(&mut Rng::new(seed), depth, weight, RULES);
             let mut rng = Rng::new(seed);
             let mut game = Game::new();
@@ -55,6 +56,18 @@ fn a_playout_follows_the_weights_in_the_documented_order() {
                 }
                 // One ticket for a quiet move, and several for each capture.
                 let mut tickets = Vec::new();
+                for mv in game
+                    .position()
+                    .legal_moves()
+                    .iter()
+                    .filter(|mv| mv.is_capture())
+                {
+                    special.insert(match mv.kind() {
+                        MoveKind::EnPassant => "en passant",
+                        MoveKind::PromotionCapture(_) => "promotion",
+                        _ => "ordinary",
+                    });
+                }
                 for mv in ordered(&game) {
                     let mut after = game.clone();
                     after.play_uci(&mv).unwrap();
@@ -73,6 +86,11 @@ fn a_playout_follows_the_weights_in_the_documented_order() {
             assert_eq!(found.map(|codes| uci(&codes)), is_valid.then_some(expected));
         }
     }
+    assert_eq!(
+        special.len(),
+        3,
+        "every kind of capture had to be weighed: {special:?}"
+    );
 }
 
 #[test]
@@ -201,24 +219,17 @@ fn mates_and_automatic_claims_are_no_replacements() {
 
 #[test]
 fn a_continuation_is_the_start_and_the_first_moves() {
-    for perspective in [Perspective::Actor] {
-        let (record, names) = random_record(4, "e2e4 a7a6 e4e5", 20);
-        for plies in [0, 1, 7, 19] {
-            let mut expected: Vec<String> = ["e2e4", "a7a6", "e4e5"].map(str::to_owned).to_vec();
-            expected.extend_from_slice(&names[..plies]);
-            let found = continuation(&record, plies, perspective).unwrap();
-            assert_eq!(uci(&found), expected);
-            let fen = start_position(&found, RULES).unwrap().to_fen();
-            let start = EpisodeStart::parse(None, &expected.join(" ")).unwrap();
-            assert_eq!(
-                fen,
-                Episode::new(&start, RULES)
-                    .unwrap()
-                    .game()
-                    .position()
-                    .to_fen()
-            );
-        }
-        assert!(continuation(&record, 21, perspective).is_err());
+    let perspective = Perspective::Actor;
+    let (record, names) = random_record(4, "e2e4 a7a6 e4e5", 20);
+    for plies in [0, 1, 7, 19] {
+        let mut expected: Vec<String> = ["e2e4", "a7a6", "e4e5"].map(str::to_owned).to_vec();
+        expected.extend_from_slice(&names[..plies]);
+        let found = continuation(&record, plies, perspective).unwrap();
+        assert_eq!(uci(&found), expected);
+        let fen = start_position(&found, RULES).unwrap().to_fen();
+        let start = EpisodeStart::parse(None, &expected.join(" ")).unwrap();
+        let episode = Episode::new(&start, RULES).unwrap();
+        assert_eq!(fen, episode.game().position().to_fen());
     }
+    assert!(continuation(&record, 21, perspective).is_err());
 }

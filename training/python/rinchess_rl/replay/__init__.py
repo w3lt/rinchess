@@ -1,7 +1,8 @@
 """Experience replay and generated starts. Needs PyTorch.
 
-``Recorder`` turns steps of an environment into games, and ``rebuild`` turns games into the
-transitions that a learner would have seen while they were played.
+``Planner`` chooses where games start, ``Recorder`` turns steps of an environment into games,
+``ReplayMemory`` retains them for each agent, and its batches contain the transitions that a
+learner would have seen while the games were played. ``REPLAY.md`` defines all of this.
 """
 
 from rinchess_rl.replay.episodes import (
@@ -38,16 +39,28 @@ from rinchess_rl.replay.memory import (
     StaleHandleError,
 )
 from rinchess_rl.replay.recorder import Recorder
+from rinchess_rl.replay.report import (
+    DrawReport,
+    GameReport,
+    Range,
+    StartReport,
+    describe_draws,
+    describe_games,
+    describe_starts,
+)
+from rinchess_rl.replay.starts import Planner, StartConfig, pair_games
 
 __all__ = [
     "PILOT_RULES",
     "AgentStats",
     "CommitReport",
+    "DrawReport",
     "Draws",
     "Ending",
     "Episode",
     "EpisodeError",
     "GameId",
+    "GameReport",
     "GameRules",
     "Lineage",
     "MemoryStats",
@@ -55,14 +68,22 @@ __all__ = [
     "ParentView",
     "PlannedGame",
     "PlannedStart",
+    "Planner",
+    "Range",
     "Recorder",
     "ReplayConfig",
     "ReplayMemory",
     "Source",
     "StaleHandleError",
+    "StartConfig",
+    "StartReport",
     "TransitionId",
     "canonical_pair",
+    "describe_draws",
+    "describe_games",
+    "describe_starts",
     "from_uci",
+    "pair_games",
     "rebuild",
     "stream",
     "stream_key",
