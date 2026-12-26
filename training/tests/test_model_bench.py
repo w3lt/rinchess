@@ -120,7 +120,9 @@ def sizes(
             }
             return subprocess.CompletedProcess(command, 1, json.dumps(found), "")
         found = {"pieces": 32, "actions": 50, "resident_before": 0, "resident_peak": 2**30}
-        found |= {name: [1.0] for name in ("adapter", "inference", "training")}
+        # As many times as `measure` returns at least. Quartiles need more than one.
+        times = [1.0 + 0.1 * n for n in range(model_bench.MINIMUM)]
+        found |= {name: times for name in ("adapter", "inference", "training")}
         found["retained"] = task["batch"] * 2**20
         return subprocess.CompletedProcess(command, 0, json.dumps(found), "")
 
