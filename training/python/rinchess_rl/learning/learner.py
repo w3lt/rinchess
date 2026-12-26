@@ -13,7 +13,12 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional
 
-from rinchess_rl.learning.targets import NonfiniteError, negamax_targets, select_values
+from rinchess_rl.learning.targets import (
+    NonfiniteError,
+    negamax_targets,
+    require_finite,
+    select_values,
+)
 
 
 class LearnerInvalidError(RuntimeError):
@@ -214,6 +219,8 @@ class Learner[Inputs]:
         following = self._following(batch)
         targets = negamax_targets(batch.reward, batch.terminated, batch.truncated, following)
         q = self._online(batch.inputs)
+        # The loss only shows what was played.
+        require_finite(q, batch.legal, "online network, current states")
         predictions = q.gather(1, batch.action[:, None])[:, 0]
         loss = functional.huber_loss(predictions, targets, delta=self.config.huber_delta)
         if not math.isfinite(value := loss.item()):

@@ -31,6 +31,12 @@ def legal_argmax(q: Tensor, legal: Tensor) -> Tensor:
     return index.expand_as(q).masked_fill(~is_best, q.shape[1]).amin(dim=1)
 
 
+def require_finite(q: Tensor, legal: Tensor, source: str) -> None:
+    """Raise ``NonfiniteError`` if any legal value is not finite. Padding may be anything."""
+    if not bool((q.isfinite() | ~legal).all()):
+        raise NonfiniteError(f"{source}: legal actions have values that are not finite")
+
+
 @torch.no_grad()
 def select_values(online_q: Tensor, target_q: Tensor, legal: Tensor) -> Tensor:
     """Return the values ``[N]`` of ``N`` successors for the players to move there.
@@ -42,11 +48,8 @@ def select_values(online_q: Tensor, target_q: Tensor, legal: Tensor) -> Tensor:
     if not bool((has_action := legal.any(dim=1)).all()):
         rows = (~has_action).nonzero()[:, 0].tolist()
         raise ValueError(f"the successors in rows {rows} have no legal action")
-    for name, q in (("online", online_q), ("target", target_q)):
-        if not bool((q.isfinite() | ~legal).all()):
-            raise NonfiniteError(
-                f"the {name} network gives legal actions values that are not finite"
-            )
+    require_finite(online_q, legal, "online network, successors")
+    require_finite(target_q, legal, "target network, successors")
     return target_q.gather(1, legal_argmax(online_q, legal)[:, None])[:, 0]
 
 

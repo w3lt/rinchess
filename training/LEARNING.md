@@ -66,7 +66,8 @@ loss = mean of Huber(online(current)[played] − y), delta = 1
 - A cutoff is a row like any other. Its successor is the last observation before the reset.
 - Of equal legal actions the one with the lowest index is chosen, on every device. That is the
   order of the tensor contract, so moves come before claims.
-- All legal values of a successor must be finite, not only the chosen one. Predictions are not
+- All legal values must be finite, of current states and of successors, not only the played or
+  chosen ones: the loss would not show the others. Padding may be anything. Predictions are not
   clamped.
 - If all rows are terminated, no successor is evaluated.
 
@@ -90,7 +91,7 @@ each action with the five numbers that were recorded for it.
 
 | What breaks | Error | The learner afterwards |
 |---|---|---|
-| a value of a successor, the loss, or a gradient | `NonfiniteError` | unchanged, without gradients |
+| a legal value of a current state or a successor, the loss, or a gradient | `NonfiniteError` | unchanged, without gradients |
 | a parameter or a moment in the step | `NonfiniteError` | invalid |
 | the step is interrupted or raises | the original error | invalid |
 

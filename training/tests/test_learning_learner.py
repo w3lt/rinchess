@@ -332,7 +332,7 @@ def test_updates_are_reproducible() -> None:
 def poison(which: str) -> tuple[Learner[Tensor], TransitionBatch[Tensor]]:
     """Return a learner and a batch that break in a certain place."""
     trained, data = make(), batch()
-    if which == "loss":
+    if which == "current":
         data.inputs[3, 0] = math.nan
     elif which == "successor":
         assert data.next_inputs is not None
@@ -346,7 +346,7 @@ def poison(which: str) -> tuple[Learner[Tensor], TransitionBatch[Tensor]]:
     return trained, data
 
 
-@pytest.mark.parametrize("which", ["loss", "successor", "gradient"])
+@pytest.mark.parametrize("which", ["current", "successor", "gradient"])
 def test_bad_numbers_before_the_step_change_nothing(which: str) -> None:
     trained, data = poison(which)
     before = values(trained.online), values(trained.target)
@@ -362,8 +362,80 @@ def test_bad_numbers_before_the_step_change_nothing(which: str) -> None:
         trained.apply_gradients()
 
 
+def replace_values(network: nn.Module, cells: Tensor, value: float) -> Any:
+    """Let a network give ``value`` in these cells of batches with as many rows."""
+
+    def change(_: nn.Module, __: Any, q: Tensor) -> Tensor:
+        return q.masked_fill(cells, value) if len(q) == len(cells) else q
+
+    return network.register_forward_hook(change)
+
+
+NONFINITE = [math.nan, math.inf, -math.inf]
+
+
+@pytest.mark.parametrize("value", NONFINITE)
+@pytest.mark.parametrize("row", [3, 4])  # Goes on, and is terminal.
+def test_every_legal_value_must_be_finite_also_if_it_was_not_played(row: int, value: float) -> None:
+    # The loss is finite, because it only contains what was played.
+    trained, fresh, data = make(), make(), batch()
+    for one in (trained, fresh):
+        one.update(batch(1))  # So that there are moments, which must not change either.
+    before = values(trained.online), values(trained.target)
+    optimizer = copy.deepcopy(trained.optimizer.state_dict())
+    cells = torch.zeros(16, 3, dtype=torch.bool)
+    cells[row, (data.action[row] + 1) % 3] = True
+    hook = replace_values(trained.online, cells, value)
+    with pytest.raises(NonfiniteError, match="current"):
+        trained.update(data)
+    hook.remove()
+
+    assert same(before[0], values(trained.online))
+    assert same(before[1], values(trained.target))
+    assert trained.updates == 1
+    after = trained.optimizer.state_dict()
+    assert after["param_groups"] == optimizer["param_groups"]
+    assert after["state"].keys() == optimizer["state"].keys() != set()
+    assert all(same(after["state"][key], optimizer["state"][key]) for key in after["state"])
+    assert all(p.grad is None for p in trained.online.parameters())
+
+    # It goes on as if the batch had never been seen.
+    assert trained.update(data).update == 2
+    fresh.update(data)
+    assert same(values(trained.online), values(fresh.online))
+    assert same(values(trained.target), values(fresh.target))
+
+
+@pytest.mark.parametrize("value", NONFINITE)
+def test_padding_may_be_anything(value: float) -> None:
+    data = batch()
+    assert data.next_legal is not None
+    legal, next_legal = data.legal.clone(), data.next_legal.clone()
+    legal[:, 2] = next_legal[:, 2] = False
+    data = replace(data, legal=legal, next_legal=next_legal, action=data.action % 2)
+    trained, clean = make(), make()
+    for network in (trained.online, trained.target):
+        for mask in (legal, next_legal):
+            replace_values(network, ~mask, value)
+    found, expected = trained.update(data), clean.update(data)
+    assert found.loss == expected.loss
+    assert torch.equal(found.state_values, expected.state_values)
+    assert same(values(trained.online), values(clean.online))
+    assert same(values(trained.target), values(clean.target))
+
+
+def test_a_loss_beyond_all_numbers_is_rejected() -> None:
+    # Every value is finite, but their sum is not.
+    trained = make()
+    everything = torch.ones(16, 3, dtype=torch.bool)
+    replace_values(trained.online, everything, 3e38)
+    with pytest.raises(NonfiniteError, match="loss"):
+        trained.update(batch())
+    assert trained.updates == 0
+
+
 def test_a_good_batch_works_after_a_bad_one() -> None:
-    trained, data = poison("loss")
+    trained, data = poison("current")
     with pytest.raises(NonfiniteError):
         trained.update(data)
     fresh = make()
@@ -491,6 +563,24 @@ def check_arithmetic(module: ModuleType) -> None:
         assert torch.allclose(found, target[name], rtol=0, atol=1e-7)
 
 
+def is_accepted(module: ModuleType, column: int) -> bool:
+    """Return whether an update accepts NaN there, if 0 was played and 2 is padding."""
+    legal = torch.tensor([[True, True, False]] * 4)
+    trained = module.Learner(Small())
+    cells = torch.zeros(4, 3, dtype=torch.bool)
+    cells[0, column] = True
+    replace_values(trained.online, cells, math.nan)
+    try:
+        trained.update(replace(terminal(), legal=legal))
+    except NonfiniteError:
+        return False
+    return True
+
+
+def check_finite_values(module: ModuleType) -> None:
+    assert [is_accepted(module, column) for column in range(3)] == [False, False, True]
+
+
 LEARNER_MUTANTS: dict[str, tuple[str, str, Callable[[ModuleType], None]]] = {
     "the schedule starts at 0": ("(update - 1) / (self.warmup - 1)", "update / self.warmup",
                                  check_schedule),
@@ -504,6 +594,14 @@ LEARNER_MUTANTS: dict[str, tuple[str, str, Callable[[ModuleType], None]]] = {
     ),
     "the clipped norm is reported": (
         "gradient_norm=norm", "gradient_norm=min(norm, 1.0)", check_arithmetic,
+    ),
+    "values that were not played are not checked": (
+        'require_finite(q, batch.legal, "online network, current states")', "pass",
+        check_finite_values,
+    ),
+    "padding must be finite": (
+        'require_finite(q, batch.legal, ', "require_finite(q, torch.ones_like(batch.legal), ",
+        check_finite_values,
     ),
 }  # fmt: skip
 
