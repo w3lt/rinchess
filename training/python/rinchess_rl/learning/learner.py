@@ -170,6 +170,8 @@ class Learner[Inputs]:
         self.updates = 0
         """The number of successful updates."""
         self._damage: str | None = None
+        self._is_complete = False
+        """Whether the gradients are those of a finished computation and were not used yet."""
         self._online = online
         self._target = copy.deepcopy(online).requires_grad_(False)
         self._trainable = {
@@ -199,8 +201,12 @@ class Learner[Inputs]:
 
     def update(self, batch: TransitionBatch[Inputs]) -> UpdateReport:
         """Learn from one batch."""
-        found = self.compute_gradients(batch)
-        step = self.apply_gradients()
+        try:
+            found = self.compute_gradients(batch)
+            step = self.apply_gradients()
+        except BaseException:
+            self._discard()
+            raise
         return UpdateReport(
             update=step.update,
             learning_rate=step.learning_rate,
@@ -213,9 +219,21 @@ class Learner[Inputs]:
         )
 
     def compute_gradients(self, batch: TransitionBatch[Inputs]) -> Evaluation:
-        """Compute the loss and its gradients, which replace earlier ones."""
+        """Compute the loss and its gradients, which replace earlier ones.
+
+        If this fails or is interrupted, there is nothing that could be applied.
+        """
         self._require_valid()
-        self._clear_gradients()
+        self._discard()
+        try:
+            found = self._evaluate(batch)
+            self._is_complete = True
+        except BaseException:
+            self._discard()
+            raise
+        return found
+
+    def _evaluate(self, batch: TransitionBatch[Inputs]) -> Evaluation:
         following = self._following(batch)
         targets = negamax_targets(batch.reward, batch.terminated, batch.truncated, following)
         q = self._online(batch.inputs)
@@ -238,32 +256,39 @@ class Learner[Inputs]:
     def apply_gradients(self, gradients: Mapping[str, Tensor] | None = None) -> Step:
         """Clip the gradients, step, and let the target network follow.
 
-        Uses the gradients of the last ``compute_gradients``, once. Others can be given by the
-        names of all trainable parameters, to compare the steps of two devices for exactly the
-        same gradients.
+        Uses the gradients of the last ``compute_gradients``, if it was completed, and only
+        once. Others can be given by the names of all trainable parameters, to compare the steps
+        of two devices for exactly the same gradients. Whatever happens, the computed gradients
+        are used up.
         """
         self._require_valid()
-        if gradients is not None:
-            self._inject(gradients)
-        found = [p.grad for p in self._trainable.values() if p.grad is not None]
-        if not found:
-            raise RuntimeError("there are no gradients; compute them first")
-        total = nn.utils.get_total_norm(found)
-        if not math.isfinite(norm := total.item()):
-            self._clear_gradients()
-            raise NonfiniteError(f"the norm of the gradients is {norm}")
-        rate = self.config.learning_rate(self.updates + 1)
-        for group in self.optimizer.param_groups:
-            group["lr"] = rate
-        nn.utils.clip_grads_with_norm_(self._trainable.values(), self.config.gradient_limit, total)
+        is_complete, self._is_complete = self._is_complete, False
+        try:
+            if gradients is not None:
+                self._inject(gradients)
+            elif not is_complete:
+                raise RuntimeError("there are no completed gradients; compute them first")
+            total = nn.utils.get_total_norm(
+                [p.grad for p in self._trainable.values() if p.grad is not None]
+            )
+            if not math.isfinite(norm := total.item()):
+                raise NonfiniteError(f"the norm of the gradients is {norm}")
+            limit = self.config.gradient_limit
+            nn.utils.clip_grads_with_norm_(self._trainable.values(), limit, total)
+        except BaseException:
+            self._discard()
+            raise
 
         # Until everything has changed and is known to be finite, any error or interruption
         # leaves a state that must not be used.
         self._damage = "a step was interrupted"
+        rate = self.config.learning_rate(self.updates + 1)
+        for group in self.optimizer.param_groups:
+            group["lr"] = rate
         self.optimizer.step()
         self._require_finite_state()
         self._follow()
-        self._clear_gradients()
+        self._discard()
         self.updates += 1
         self._damage = None
         return Step(update=self.updates, learning_rate=rate, gradient_norm=norm)
@@ -272,7 +297,9 @@ class Learner[Inputs]:
         if self._damage is not None:
             raise LearnerInvalidError(f"this learner cannot be used any more: {self._damage}")
 
-    def _clear_gradients(self) -> None:
+    def _discard(self) -> None:
+        """Forget all gradients, so that nothing can be applied."""
+        self._is_complete = False
         self.optimizer.zero_grad(set_to_none=True)
 
     @torch.no_grad()

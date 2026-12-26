@@ -572,7 +572,109 @@ def test_gradients_are_used_only_once() -> None:
         trained.apply_gradients()
 
 
+def interrupt(*_: object, **__: object) -> None:
+    raise KeyboardInterrupt
+
+
+def assert_nothing_to_apply(trained: Learner[Tensor]) -> None:
+    before = values(trained.online), values(trained.target), trained.updates
+    with pytest.raises(RuntimeError, match="no completed gradients"):
+        trained.apply_gradients()
+    assert same(before[0], values(trained.online))
+    assert same(before[1], values(trained.target))
+    assert trained.updates == before[2]
+
+
+PLACES = {
+    "in the forward pass": ("negamax_targets", True),
+    "before the backward pass": ("require_finite", True),
+    "after the backward pass": ("Evaluation", True),
+    "after the backward pass, without an earlier computation": ("Evaluation", False),
+}
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_an_interrupted_computation_leaves_nothing_to_apply(
+    place: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name, has_earlier = PLACES[place]
+    trained = make()
+    if has_earlier:
+        trained.compute_gradients(batch(1))
+    with monkeypatch.context() as patch:
+        patch.setattr(learner, name, interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            trained.compute_gradients(batch())
+    assert all(p.grad is None for p in trained.online.parameters())
+    assert_nothing_to_apply(trained)
+    # The learner itself is fine.
+    fresh = make()
+    fresh.update(batch(2))
+    trained.update(batch(2))
+    assert same(values(trained.online), values(fresh.online))
+
+
+def test_an_interruption_inside_of_the_backward_pass_leaves_nothing_to_apply() -> None:
+    trained = make()
+    first = next(p for p in trained.online.parameters() if p.requires_grad)
+    handle = first.register_hook(interrupt)  # type: ignore[no-untyped-call]
+    with pytest.raises(KeyboardInterrupt):
+        trained.compute_gradients(batch())
+    handle.remove()
+    assert_nothing_to_apply(trained)
+
+
+def test_gradients_that_were_not_computed_by_the_learner_are_refused() -> None:
+    trained = make()
+    trained.online(batch().inputs).sum().backward()
+    assert_nothing_to_apply(trained)
+
+
+def test_an_interruption_before_the_step_uses_the_gradients_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trained = make()
+    trained.compute_gradients(batch())
+    rate = trained.optimizer.param_groups[0]["lr"]
+    with monkeypatch.context() as patch:
+        patch.setattr(nn.utils, "clip_grads_with_norm_", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            trained.apply_gradients()
+    assert trained.optimizer.param_groups[0]["lr"] == rate
+    assert_nothing_to_apply(trained)
+    assert trained.update(batch()).update == 1
+
+
+def test_a_failed_injection_uses_computed_gradients_up_too() -> None:
+    trained = make()
+    trained.compute_gradients(batch())
+    with pytest.raises(ValueError, match="gradients"):
+        trained.apply_gradients({})
+    assert_nothing_to_apply(trained)
+
+
+def test_injected_gradients_replace_computed_ones() -> None:
+    trained, expected = make(), make()
+    trained.compute_gradients(batch(1))
+    names = [name for name, p in trained.online.named_parameters() if p.requires_grad]
+    gradients = {n: torch.ones_like(trained.online.get_parameter(n)) for n in names}
+    trained.apply_gradients(gradients)
+    expected.apply_gradients(gradients)
+    assert same(values(trained.online), values(expected.online))
+    assert_nothing_to_apply(trained)
+
+
 # Deliberate errors
+
+
+def check_residual(module: ModuleType) -> None:
+    trained = module.Learner(Small())
+    trained.online(batch().inputs).sum().backward()  # Not by the learner.
+    try:
+        trained.apply_gradients()
+    except RuntimeError:
+        return
+    raise AssertionError("gradients from elsewhere were applied")
 
 
 def check_schedule(module: ModuleType) -> None:
@@ -626,6 +728,10 @@ LEARNER_MUTANTS: dict[str, tuple[str, str, Callable[[ModuleType], None]]] = {
     ),
     "the target does not move": (
         "old.mul_(1 - share).add_(new, alpha=share)", "pass", check_arithmetic,
+    ),
+    "any gradients can be applied": (
+        "elif not is_complete:", "elif all(p.grad is None for p in self._trainable.values()):",
+        check_residual,
     ),
     "tensors with two names follow twice": ("id(old): ", "name: ", check_tied),
     "the clipped norm is reported": (
