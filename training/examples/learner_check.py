@@ -46,7 +46,11 @@ MOMENT_TOLERANCE = 1e-5
 
 
 def example_transitions(slots: int = 64) -> ChessTransitions:
-    """Return a mate, a claimed draw, cutoffs, and ordinary moves of random games."""
+    """Return a mate, a claimed draw, cutoffs, and ordinary moves of random games.
+
+    With less than three slots, there are only moves of random games, so that some game always
+    goes on and successors are evaluated.
+    """
     env = VectorChessEnv(slots, draw_policy="explicit", max_plies=40, history=8)
     observation = env.reset()
     for step in range(39):
@@ -57,11 +61,14 @@ def example_transitions(slots: int = 64) -> ChessTransitions:
             done = np.union1d(done, np.arange(2, slots, 2))  # Not cut off with the others.
         if len(done):
             observation = env.reset(slots=done)
-    starts = [Start(moves="f2f3 e7e5 g2g4"), Start(moves=f"{KNIGHTS} {KNIGHTS}")]
-    observation = env.reset(starts, [0, 1])
+    has_ends = slots > 2
+    if has_ends:
+        starts = [Start(moves="f2f3 e7e5 g2g4"), Start(moves=f"{KNIGHTS} {KNIGHTS}")]
+        observation = env.reset(starts, [0, 1])
     actions = env.random_actions(0)
-    actions[0] = env.action_names(0).index("d8h4")
-    actions[1] = env.action_names(1).index("claim:threefold-repetition")
+    if has_ends:
+        actions[0] = env.action_names(0).index("d8h4")
+        actions[1] = env.action_names(1).index("claim:threefold-repetition")
     result = env.step(actions, observation.generation)
     return record_step(observation, actions, result, perspective=env.perspective)
 

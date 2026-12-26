@@ -22,11 +22,18 @@ from learner_check import example_transitions
 PARTS = ("batch to device", "targets, loss, gradients", "clip, AdamW, target network", "all")
 
 
+def positive(text: str) -> int:
+    """Read the size of a batch."""
+    if not text.isdecimal() or int(text) == 0:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, not {text!r}")
+    return int(text)
+
+
 def main() -> None:
     """Run the program."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cpu")
-    parser.add_argument("--batch", type=int, default=64)
+    parser.add_argument("--batch", type=positive, default=64)
     parser.add_argument("--seconds", type=float, default=5, help="for each part")
     options = parser.parse_args()
 
