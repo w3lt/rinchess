@@ -1,7 +1,7 @@
 r"""Train in portions that survive the end of the process. Nothing starts without being asked.
 
-    python examples/checkpoint_run.py create results/runs/first --config pilot8 --device mps \
-        --generations 5 --minutes 240
+    python examples/checkpoint_run.py create results/runs/first --config pilot8 --evaluate \
+        --device mps --generations 5 --minutes 240
     python examples/checkpoint_run.py resume results/runs/first --device mps \
         --generations 5 --minutes 240
     python examples/checkpoint_run.py inspect results/runs/first
@@ -20,6 +20,10 @@ into the other.
 only if one as long as the last one would still fit. So a generation is never cut off, but one
 that takes longer than the last can exceed the time.
 
+``--evaluate`` belongs to ``create``. Such a run plays the games that ``EVALUATION.md`` defines
+after some of its generations, and is complete after ``--limit`` of them. Games that are pending are
+played first, also with ``--generations 0``. If the time is over, no other pair of games begins.
+
 Ctrl-C is safe at any moment. The generation that was running is lost, and ``resume`` plays it
 again. ``CHECKPOINTS.md`` explains everything else.
 """
@@ -36,7 +40,14 @@ import device_check  # Also forbids moving operations to the CPU silently.
 import numpy as np
 import torch
 from model_check import ignores_bias
-from population_run import CONFIGURATIONS, configuration, describe, is_tracked_place, positive
+from population_run import (
+    CONFIGURATIONS,
+    configuration,
+    count,
+    describe,
+    is_tracked_place,
+    positive,
+)
 from rinchess_rl.checkpoint import (
     BusyError,
     ControlError,
@@ -51,6 +62,7 @@ from rinchess_rl.checkpoint import (
     use_strict_profile,
     verify,
 )
+from rinchess_rl.evaluation import RunEvaluation, pilot_evaluation, smoke_evaluation
 
 
 def additional(text: str) -> int:
@@ -95,8 +107,13 @@ def train(run: ManagedRun, options: argparse.Namespace) -> None:
         if options.generations:
             estimate = run.require_space(options.generations)
             print(f"needs at most {estimate / 2**20:,.0f} MiB more on the disk")
+        elif run.evaluation is not None:
+            run.require_space(0)
         begin, last = time.monotonic(), 0.0
+        is_settled = evaluate(run, options, begin)
         for _ in range(options.generations):
+            if not is_settled or run.is_complete:
+                break
             used = time.monotonic() - begin
             if used + last > options.minutes * 60:
                 print(f"{used / 60:.1f} min are over, and another generation would not fit")
@@ -107,6 +124,9 @@ def train(run: ManagedRun, options: argparse.Namespace) -> None:
             print(f"  published as {done.published.commit.id}", flush=True)
             for warning in done.published.warnings:
                 print(f"  WARNING: {warning}")
+            is_settled = evaluate(run, options, begin)
+        if run.is_complete:
+            print(f"the run is complete: all {run.completed} generations and their games")
     finally:
         run.close()
         head = inspect(options.directory)  # What is on the disk, whatever happened.
@@ -115,6 +135,43 @@ def train(run: ManagedRun, options: argparse.Namespace) -> None:
             f"{head['completed'] - first} more; next generation: {head['next_generation']}\n"
             f"durable head: {head['head']['id']}"
         )
+
+
+def evaluate(run: ManagedRun, options: argparse.Namespace, begin: float) -> bool:
+    """Play what is pending while there is time, and return whether nothing is left."""
+    if run.evaluation is None:
+        return True
+    pending = len(run.control.pending)
+    done = run.evaluate(lambda: time.monotonic() - begin < options.minutes * 60)
+    if pending:
+        seconds = ", ".join(f"{name} {one:.1f}" for name, one in done.seconds.items())
+        print(f"evaluation at G{run.completed}: {done.played} of {pending} pairs of games played")
+        print(f"  seconds: {seconds}")
+    for place in done.reports:
+        print(f"  report: {place / 'report.md'}")
+    for warning in done.warnings:
+        print(f"  WARNING: {warning}")
+    if done.pending:
+        print(
+            f"the time is over: {done.pending} pairs of games of G{run.completed} are pending and "
+            "come first when the run is resumed"
+        )
+    sys.stdout.flush()
+    return not done.pending
+
+
+def protocol(options: argparse.Namespace) -> RunEvaluation | None:
+    """Return the evaluation that was asked for."""
+    if not options.evaluate:
+        if options.limit is not None or options.evaluation_seed is not None:
+            raise SystemExit("--limit and --evaluation-seed need --evaluate")
+        return None
+    makers = {"pilot8": pilot_evaluation, "smoke8": smoke_evaluation}
+    if options.config not in makers:
+        raise SystemExit(f"--evaluate needs one of {list(makers)}")
+    seed = 1 if options.evaluation_seed is None else options.evaluation_seed
+    definition = makers[options.config](seed=seed, device=torch.device(options.device).type)
+    return RunEvaluation(definition, 1_000 if options.limit is None else options.limit)
 
 
 def set_profile(options: argparse.Namespace) -> None:
@@ -127,6 +184,7 @@ def set_profile(options: argparse.Namespace) -> None:
 def create(options: argparse.Namespace) -> None:
     """Begin a new run."""
     require_ignored(options.directory)
+    evaluation = protocol(options)
     config, device = configuration(options), usable_device(options.device)
     set_profile(options)
     # No part of a run uses these today. If one ever does, it begins with the same numbers.
@@ -134,7 +192,12 @@ def create(options: argparse.Namespace) -> None:
     np.random.seed(config.seed % 2**32)  # noqa: NPY002
     torch.manual_seed(config.seed)
     run = ManagedRun.create(
-        options.directory, config, device, workers=options.workers, is_strict=options.strict
+        options.directory,
+        config,
+        device,
+        workers=options.workers,
+        is_strict=options.strict,
+        evaluation=evaluation,
     )
     train(run, options)
 
@@ -159,6 +222,8 @@ def check(options: argparse.Namespace) -> None:
         f"exports are intact; the current state was restored on the CPU, and its {found.games} "
         "games were played again"
     )
+    if found.evaluated:
+        print(f"all games of {found.evaluated} evaluated pairs were played again too")
 
 
 def go_back(options: argparse.Namespace) -> None:
@@ -181,6 +246,7 @@ def split(options: argparse.Namespace) -> None:
         options.reason,
         selector=options.snapshot,
         schedules=schedules,
+        limit=options.limit,
     )
     report(options.target, done.warnings)
 
@@ -232,6 +298,9 @@ def main() -> None:
             one.add_argument("--seed", type=int, default=0)
             one.add_argument("--all-free", action="store_true", help="the control")
             one.add_argument("--explicit-claims", action="store_true", help="claims are actions")
+            one.add_argument("--evaluate", action="store_true", help="play evaluation games")
+            one.add_argument("--evaluation-seed", type=int, help="of random openings; usually 1")
+            one.add_argument("--limit", type=count, help="complete after so many; usually 1000")
     command("inspect", show)
     command("verify", check)
     for name, function in (("recover", go_back), ("fork", split)):
@@ -243,6 +312,7 @@ def main() -> None:
         else:
             one.add_argument("--snapshot", help="which one instead of the current one")
             one.add_argument("--run", required=True, help="the name of the new run")
+            one.add_argument("--limit", type=count, help="complete after so many generations")
             one.add_argument(
                 "--schedule",
                 type=change,
