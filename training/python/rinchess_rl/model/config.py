@@ -15,6 +15,8 @@ type Backbone = Literal["relational", "square"]
 type Decoder = Literal["relational", "direct"]
 type EdgeAccess = Literal["direct", "pooled"]
 type Head = Literal["dueling", "standard"]
+type GatedSum = Literal["scaled", "plain"]
+type Inspection = Literal["softmax", "entmax15"]
 
 HISTORY_LENGTHS = (1, 4, 8)
 RELATION_CHANNELS: Mapping[Ablation, int] = MappingProxyType(
@@ -34,8 +36,17 @@ _CHOICES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "decoder": ("relational", "direct"),
         "edge_access": ("direct", "pooled"),
         "head": ("dueling", "standard"),
+        "gated_sum": ("scaled", "plain"),
+        "inspection": ("softmax", "entmax15"),
     }
 )
+_LATER_OPTIONS: Mapping[str, str] = MappingProxyType(
+    {"gated_sum": "scaled", "inspection": "softmax"}
+)
+"""Options that files of earlier versions do not have, and what those networks compute.
+
+``to_dict`` only contains them if they differ from that. So files of networks that existed before
+stay the same, and earlier versions reject the others, whose parameters they would accept."""
 _EDGE_OPTIONS = ("edge_nodes", "edge_composition", "edge_feedback")
 
 
@@ -84,6 +95,11 @@ class ModelConfig:
     """Heads with which squares read all, only own, and only opposing pieces."""
     gated_influence: bool = True
     """Whether squares also add up gated values, which keeps the number of pieces."""
+    gated_sum: GatedSum = "scaled"
+    """``scaled`` divides the gated sum by the root of the number of visible pieces, ``plain``
+    does not."""
+    inspection: Inspection = "softmax"
+    """How pieces weigh the squares that they read. ``entmax15`` can give a square no weight."""
     global_feedback: bool = True
     """Whether the global tokens are read by pieces, squares, and pairs."""
 
@@ -111,6 +127,8 @@ class ModelConfig:
         self._check_edges()
         if self.backbone == "square":
             self._check_square_backbone()
+        if self.gated_sum != "scaled" and not self.gated_influence:
+            raise ValueError("gated_sum changes the gated influence, which is off")
 
     def _check_numbers(self) -> None:
         names = ["width", "square_width", "edge_width", "edge_read_width", "global_tokens"]
@@ -161,6 +179,8 @@ class ModelConfig:
             raise ValueError("the square backbone needs decoder='direct'")
         if self.gated_influence:
             raise ValueError("the square backbone has no influence, so gated_influence must be off")
+        if self.inspection != "softmax":
+            raise ValueError("the square backbone has no pieces that could inspect squares")
 
     @property
     def relation_channels(self) -> int:
@@ -182,8 +202,14 @@ class ModelConfig:
         return replace(self, **changes)
 
     def to_dict(self) -> dict[str, Any]:
-        """Return all options as numbers, strings, and lists, for JSON and checkpoints."""
+        """Return all options as numbers, strings, and lists, for JSON and checkpoints.
+
+        ``gated_sum`` and ``inspection`` are missing if they are as in earlier versions.
+        """
         values = asdict(self)
+        for name, usual in _LATER_OPTIONS.items():
+            if values[name] == usual:
+                del values[name]
         return values | {
             "relations": self.relations.value,
             "influence_heads": list(self.influence_heads),
@@ -191,18 +217,24 @@ class ModelConfig:
 
     @classmethod
     def from_dict(cls, values: Mapping[str, Any]) -> "ModelConfig":
-        """Read the result of ``to_dict``. Every option must be present and known."""
+        """Read the result of ``to_dict``. Every option must be present and known.
+
+        Those that ``to_dict`` leaves out have the meaning of earlier versions.
+        """
         names = {field.name for field in fields(cls)}
+        values = {**_LATER_OPTIONS, **values}
         if names != set(values):
             raise ValueError(f"unknown or missing options: {sorted(names ^ set(values))}")
         return cls(**values)
 
     def resolved(self) -> dict[str, Any]:
-        """Return ``to_dict`` with ``None`` for options without any effect here."""
-        values = self.to_dict()
+        """Return every option, with ``None`` for those without any effect here."""
+        values = {**_LATER_OPTIONS, **self.to_dict()}
         unused: list[str] = []
         if self.backbone == "square":
-            unused += ["influence_heads", "gated_influence"]
+            unused += ["influence_heads", "gated_influence", "inspection"]
+        if not self.gated_influence:
+            unused.append("gated_sum")
         if not self.dynamic_edges:
             unused += ["edge_width", *_EDGE_OPTIONS]
         if self.decoder == "direct":

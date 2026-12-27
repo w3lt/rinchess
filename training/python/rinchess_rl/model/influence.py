@@ -15,7 +15,8 @@ class Influence(nn.Module):
     so they apply one relation to both sides.
 
     A softmax gives the *mean* of what is relevant. The gated sum also tells *how much* of
-    it there is: it grows with the root of the number of equal pieces.
+    it there is: it grows with the root of the number of equal pieces, or with their number if
+    ``gated_sum`` is ``plain``.
     """
 
     def __init__(self, config: ModelConfig) -> None:
@@ -34,6 +35,7 @@ class Influence(nn.Module):
         channels = config.relation_channels if config.explicit_bias else 0
         self.bias = nn.Linear(channels, self.distinct, bias=False) if channels else None
         self.has_gates = config.gated_influence
+        self.is_scaled = config.gated_sum == "scaled"
         if self.has_gates:
             self.gate_query = nn.Linear(square, inner)
             # Here a constant matters, because nothing is normalized over the pieces.
@@ -50,6 +52,17 @@ class Influence(nn.Module):
         ``groups`` is the result of ``side_masks``, and ``relations`` contains the features
         from each piece to each square, ``[B, P, 64, C]``.
         """
+        parts = self.parts(squares, pieces, groups, relations)
+        change: Tensor = self.output(torch.cat([join_heads(part) for part in parts], dim=-1))
+        return change
+
+    def parts(
+        self, squares: Tensor, pieces: Tensor, groups: Tensor, relations: Tensor | None
+    ) -> list[Tensor]:
+        """Return the mean and, with gates, the sum before the output layer.
+
+        Both are ``[B, heads, 64, S / heads]``. The arguments are those of ``forward``.
+        """
         squares, pieces = self.square_norm(squares), self.piece_norm(pieces)
         masks = self._per_head(groups)
         bias = None if self.bias is None else self._share(to_logits(self.bias(relations)))
@@ -57,7 +70,7 @@ class Influence(nn.Module):
             self._share(split_heads(tensor, self.distinct))
             for tensor in (self.query(squares), self.key(pieces), self.value(pieces))
         )
-        found = [join_heads(attend(query, key, value, masks, bias))]
+        found = [attend(query, key, value, masks, bias)]
         if self.has_gates:
             query, key, value = (
                 split_heads(tensor, self.distinct)
@@ -70,9 +83,9 @@ class Influence(nn.Module):
             logits = query @ key.transpose(2, 3) / query.shape[-1] ** 0.5
             if self.gate_bias is not None:
                 logits = logits + to_logits(self.gate_bias(relations))
-            found.append(join_heads(gated_sum(self._share(logits), self._share(value), masks)))
-        change: Tensor = self.output(torch.cat(found, dim=-1))
-        return change
+            logits, value = self._share(logits), self._share(value)
+            found.append(gated_sum(logits, value, masks, self.is_scaled))
+        return found
 
     def _share(self, heads: Tensor) -> Tensor:
         """Turn ``[B, distinct, ...]`` into ``[B, heads, ...]`` by repeating the paired ones."""
@@ -98,11 +111,14 @@ def to_logits(projected: Tensor) -> Tensor:
     return projected.permute(0, 3, 2, 1)
 
 
-def gated_sum(logits: Tensor, value: Tensor, mask: Tensor) -> Tensor:
+def gated_sum(logits: Tensor, value: Tensor, mask: Tensor, is_scaled: bool = True) -> Tensor:
     """Return the sum of values, each with its own weight between 0 and 1.
 
-    The sum is divided by the root of the number of allowed pieces, so it grows with the
-    number of pieces but not proportionally. Without any, it is 0.
+    If it is scaled, the sum is divided by the root of the number of allowed pieces, so it grows
+    with the number of pieces but not proportionally. Without any, it is 0.
     """
+    total = (logits.sigmoid() * mask) @ value
+    if not is_scaled:
+        return total
     count = mask.sum(dim=-1, keepdim=True).clamp(min=1)
-    return (logits.sigmoid() * mask) @ value / count.to(value.dtype).sqrt()
+    return total / count.to(value.dtype).sqrt()
