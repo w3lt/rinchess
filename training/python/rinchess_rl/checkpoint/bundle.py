@@ -60,6 +60,7 @@ def write_bundle(directory: Path, draft: Draft, step: Callable[[str], None]) -> 
     for name, parts in draft.files.items():
         written.append(write_new(directory / name, parts))
         step(f"payload {name}")
+    step("payloads written")
     for info in written:
         read_file(directory / info.path, _limit(info.path), info)
     step("payloads verified")
