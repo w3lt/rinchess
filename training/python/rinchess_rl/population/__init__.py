@@ -1,20 +1,62 @@
-"""Four different agents that learn from games against each other. Needs PyTorch."""
+"""Four different agents that learn from games against each other. Needs PyTorch.
+
+``Population`` runs complete generations: it freezes the agents, plays all planned games,
+commits them, and updates every learner equally often from its own memory. ``POPULATION.md``
+defines all of this.
+"""
 
 from rinchess_rl.population.budget import Budget
 from rinchess_rl.population.collect import CollectionError
-from rinchess_rl.population.policy import Exploration, Schedule, action_probabilities, choose
-from rinchess_rl.population.variants import AGENTS, ALL_FREE, PILOT_VARIANTS, VARIANTS, Variant
+from rinchess_rl.population.config import (
+    EXPLICIT_RULES,
+    POPULATION_RULES,
+    PopulationConfig,
+    smoke_config,
+)
+from rinchess_rl.population.manifest import manifest
+from rinchess_rl.population.policy import (
+    Exploration,
+    Schedule,
+    action_probabilities,
+    choose,
+)
+from rinchess_rl.population.runner import (
+    Boundary,
+    GenerationReport,
+    Population,
+    PopulationInvalidError,
+)
+from rinchess_rl.population.storage import ExportedAgent, load_exported, save_exported
+from rinchess_rl.population.variants import (
+    AGENTS,
+    ALL_FREE,
+    PILOT_VARIANTS,
+    VARIANTS,
+    Variant,
+)
 
 __all__ = [
     "AGENTS",
     "ALL_FREE",
+    "EXPLICIT_RULES",
     "PILOT_VARIANTS",
+    "POPULATION_RULES",
     "VARIANTS",
+    "Boundary",
     "Budget",
     "CollectionError",
     "Exploration",
+    "ExportedAgent",
+    "GenerationReport",
+    "Population",
+    "PopulationConfig",
+    "PopulationInvalidError",
     "Schedule",
     "Variant",
     "action_probabilities",
     "choose",
+    "load_exported",
+    "manifest",
+    "save_exported",
+    "smoke_config",
 ]
