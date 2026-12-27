@@ -217,7 +217,7 @@ separately for equal gradients, and sparse weights with FP64, also at the edge o
 
 On the virtual Mac used for development, the GPU makes `nn.Linear` ignore its bias, which is known since
 IV-A. There the program exits with 1 and says so. With separately added biases, all three architectures
-agree with the CPU, at 1.5% of the allowed difference or less, and so do 12,358 rows of sparse weights, with a
+agree with the CPU, at 2% of the allowed difference or less, and so do 12,358 rows of sparse weights, with a
 largest difference of 5e-7. **On a physical Mac this has not been run yet, and CUDA is untested.**
 
 ## Costs

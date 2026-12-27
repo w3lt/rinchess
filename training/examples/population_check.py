@@ -174,13 +174,13 @@ def check_architecture(device: torch.device, name: str, is_separate: bool) -> di
         and steps.is_accepted
         and update <= UPDATE_TOLERANCE
     )
-    verdict = "" if is_accepted else ": WRONG"
     label = f"{device}: {name}{', bias added separately' if is_separate else ''}"
     worst = max(path.worst for path in paths.values())
     print(f"{label}: legal values and gradients: {worst:.1%} of what is allowed")
     print(f"{label}: a real batch: {gradients}")
     print(f"{label}: a whole update: largest relative difference {update:.1e}")
-    print(f"{label}: steps for equal gradients: {steps}{verdict}")
+    print(f"{label}: steps for equal gradients: {steps}")
+    print(f"{label}: {'everything is right' if is_accepted else 'SOMETHING IS WRONG'}")
     return {
         "share_of_tolerance": worst if math.isfinite(worst) else None,
         "share_of_tolerance_of_a_batch": gradients.worst if gradients.is_accepted else None,
