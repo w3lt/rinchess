@@ -54,7 +54,7 @@ def loads(data: bytes, label: str = "the document") -> Any:
         raise StateError(f"{label} is no JSON: {error}") from None
 
 
-def record(value: Any, label: str, **kinds: type | tuple[type, ...]) -> dict[str, Any]:
+def record(value: Any, label: str, /, **kinds: type | tuple[type, ...]) -> dict[str, Any]:
     """Return a dictionary that has exactly these names with values of these types.
 
     ``bool`` is no ``int``, and an ``int`` is no ``float``.
@@ -86,7 +86,7 @@ def table(value: Any, label: str, kind: type | tuple[type, ...]) -> dict[str, An
     return value
 
 
-def versions(value: Mapping[str, Any], label: str, **expected: Any) -> None:
+def versions(value: Mapping[str, Any], label: str, /, **expected: Any) -> None:
     """Raise ``StateError`` if a version of something differs from that of this program."""
     for name, wanted in expected.items():
         if value.get(name) != wanted or type(value.get(name)) is not type(wanted):

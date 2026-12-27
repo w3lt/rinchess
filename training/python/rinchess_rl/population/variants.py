@@ -13,6 +13,7 @@ from typing import Any
 
 from rinchess_rl.model.config import GatedSum, Inspection, ModelConfig
 from rinchess_rl.population.policy import Schedule, schedule
+from rinchess_rl.strict import NUMBER, StateError, items, record, versions
 
 AGENTS = ("alpha", "beta", "delta", "gamma")
 """The permanent names, in the order of a replay memory."""
@@ -52,6 +53,34 @@ class Variant:
             "inspection": self.inspection,
             "schedule": self.schedule.to_dict(),
         }
+
+    @classmethod
+    def from_dict(cls, value: Any) -> "Variant":
+        """Read the result of ``to_dict``. Raises ``StateError`` for anything else."""
+        found = record(
+            value,
+            "the variant",
+            name=str,
+            version=int,
+            gated_sum=str,
+            inspection=str,
+            schedule=dict,
+        )
+        versions(found, "the variant", version=VARIANT_VERSION)
+        plan = record(found["schedule"], "the schedule", name=str, knots=list)
+        knots = items(plan["knots"], "the knots", list)
+        if any(len(items(one, "a knot", NUMBER)) != 3 or type(one[0]) is not int for one in knots):
+            raise StateError("a knot needs an update, epsilon, and a temperature")
+        return cls(
+            found["name"],
+            gated_sum=found["gated_sum"],
+            inspection=found["inspection"],
+            schedule=schedule(plan["name"], *((u, e, t) for u, e, t in knots)),
+        )
+
+    def can_become(self, other: "Variant") -> bool:
+        """Return whether only the schedule of future choices differs, and not the network."""
+        return (self.gated_sum, self.inspection) == (other.gated_sum, other.inspection)
 
 
 FREE = Variant("free")
