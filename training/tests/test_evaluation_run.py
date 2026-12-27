@@ -412,6 +412,19 @@ def test_an_error_leaves_the_work(copy: Any, monkeypatch: pytest.MonkeyPatch) ->
         assert run.evaluate().played == remaining
 
 
+def test_a_decision_to_stop_is_no_end_of_the_games(copy: Any) -> None:
+    """The games that were due are still played, and then the run stays stopped."""
+    place = copy("due")
+    with resumed(place) as run:
+        run.evaluate(limited(5))
+        verify(place)  # Also in the middle of a round.
+        run.store.stop("a test")
+        assert run.evaluate().pending == 0
+        assert run.control.stop == "a test"
+    about = inspect(place)["evaluation"]
+    assert (about["pending_pairs"], about["state"]) == (0, "complete")
+
+
 # Other directories
 
 

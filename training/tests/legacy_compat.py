@@ -172,7 +172,9 @@ def main() -> None:
         with ThreadPoolExecutor(3) as pool:
             list(pool.map(lambda kind: check(old, place / kind, kind), kinds))
         unknown = "evaluated" if knows_eight else "eight"
-        expected = "version" if knows_eight else "version is 2, and this version only reads 1"
+        expected = (
+            "['evaluation']" if knows_eight else "version is 2, and this version only reads 1"
+        )
         require(work(HERE, "create", place / "unknown", 0, unknown))
         code, text = work(old, "resume", place / "unknown", 0)
         message = text.strip().splitlines()[-1]

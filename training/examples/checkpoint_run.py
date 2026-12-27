@@ -104,15 +104,18 @@ def train(run: ManagedRun, options: argparse.Namespace) -> None:
     print(f"run {run.config.run}, configuration {run.config.identity()[:16]}")
     print(f"completed before: {first}, next generation: {first}")
     try:
-        if options.generations:
-            estimate = run.require_space(options.generations)
+        count = options.generations
+        if run.evaluation is not None:
+            count = min(count, max(run.evaluation.limit - first, 0))
+        if count:
+            estimate = run.require_space(count)
             print(f"needs at most {estimate / 2**20:,.0f} MiB more on the disk")
         elif run.evaluation is not None:
             run.require_space(0)
         begin, last = time.monotonic(), 0.0
         is_settled = evaluate(run, options, begin)
-        for _ in range(options.generations):
-            if not is_settled or run.is_complete:
+        for _ in range(count):
+            if not is_settled:
                 break
             used = time.monotonic() - begin
             if used + last > options.minutes * 60:
@@ -135,6 +138,10 @@ def train(run: ManagedRun, options: argparse.Namespace) -> None:
             f"{head['completed'] - first} more; next generation: {head['next_generation']}\n"
             f"durable head: {head['head']['id']}"
         )
+        if pending := len(head["control"]["pending"]):
+            print(
+                f"pending: {pending} pairs of games of G{head['completed']}, played first next time"
+            )
 
 
 def evaluate(run: ManagedRun, options: argparse.Namespace, begin: float) -> bool:
@@ -152,10 +159,7 @@ def evaluate(run: ManagedRun, options: argparse.Namespace, begin: float) -> bool
     for warning in done.warnings:
         print(f"  WARNING: {warning}")
     if done.pending:
-        print(
-            f"the time is over: {done.pending} pairs of games of G{run.completed} are pending and "
-            "come first when the run is resumed"
-        )
+        print(f"the time is over: {done.pending} pairs of games of G{run.completed} are pending")
     sys.stdout.flush()
     return not done.pending
 

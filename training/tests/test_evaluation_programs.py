@@ -16,7 +16,7 @@ import evaluation_run  # noqa: E402
 from eight_cases import small8  # noqa: E402
 from evaluation_child import CHANGES, protocol  # noqa: E402
 from model_check import ignores_bias  # noqa: E402
-from rinchess_rl.checkpoint import inspect  # noqa: E402
+from rinchess_rl.checkpoint import ManagedRun, inspect  # noqa: E402
 from rinchess_rl.population import smoke_config  # noqa: E402
 from test_checkpoint_programs import LIMITS, run  # noqa: E402
 from test_model_devices import DEVICES  # noqa: E402
@@ -50,6 +50,16 @@ def test_an_evaluated_run_from_the_command_line(
             text = call(checkpoint_run, "resume", place, *LIMITS, 1)
         assert "16 pairs of games of G1 are pending" in text
     assert inspect(place)["evaluation"]["state"] == "evaluating"
+    with monkeypatch.context() as patch:
+
+        def interrupted(*_: Any) -> None:
+            raise KeyboardInterrupt
+
+        patch.setattr(ManagedRun, "evaluate", interrupted)
+        with pytest.raises(SystemExit) as error:
+            run(monkeypatch, checkpoint_run, "resume", place, *LIMITS, 1)
+        assert error.value.code == 130
+        assert "pending: 16 pairs of games of G1" in capsys.readouterr().out
     # Without any training budget, the pending games are played nevertheless.
     text = call(checkpoint_run, "resume", place, *LIMITS, 0)
     assert "evaluation at G1: 16 of 16 pairs" in text

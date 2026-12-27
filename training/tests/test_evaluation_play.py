@@ -31,12 +31,19 @@ from evaluation_cases import (
 from mutants import mutant
 from numpy.typing import NDArray
 from rinchess_rl import Observation
-from rinchess_rl.evaluation import EvaluationError, Pairing, PlayedGame, plan_round, play_pairs
+from rinchess_rl.evaluation import (
+    EvaluationError,
+    Pairing,
+    PairResult,
+    PlayedGame,
+    plan_round,
+    play_pairs,
+)
 from rinchess_rl.evaluation import play as play_module
 from rinchess_rl.evaluation.pgn import annotate, write_pgn
 from rinchess_rl.evaluation.play import Games
 from rinchess_rl.evaluation.results import check_games
-from rinchess_rl.strict import StateError
+from rinchess_rl.strict import StateError, dumps, loads
 
 SPECIAL = "e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 e1g1 d7d5 e4d5 c8g4 d5c6 d8d6 c6b7 e8d8 b7a8n"
 """Castling, and a promotion to a knight with a capture."""
@@ -313,6 +320,29 @@ def test_results_that_were_changed_are_noticed() -> None:
     ):
         with pytest.raises(StateError):
             check_games([replace(good, games=(wrong, second))], protocol)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda d: d["games"].pop(),
+        lambda d: d["games"].reverse(),
+        lambda d: d["games"].append(d["games"][0]),
+        lambda d: d["games"].__setitem__(1, d["games"][0]),
+        lambda d: d["sides"].reverse(),
+        lambda d: d["sides"][0].update(completed=0),
+        lambda d: d["games"][0].update(outcome="0-1"),
+        lambda d: d["games"][0].update(moves="e2e4"),
+        lambda d: d.update(version=2),
+        lambda d: d.update(more=1),
+    ],
+)
+def test_incomplete_and_exchanged_documents_are_refused(change: Callable[[Any], Any]) -> None:
+    document = result(league_pair(), "1-0", "1/2-1/2").to_document()
+    assert PairResult.from_document(loads(dumps(document), "x")).to_document() == document
+    change(document)
+    with pytest.raises(StateError):
+        PairResult.from_document(document)
 
 
 def test_no_pair_begins_after_the_time_is_over() -> None:
