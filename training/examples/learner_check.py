@@ -30,7 +30,7 @@ from rinchess_rl.learning import (
     mean_by_color,
     record_step,
 )
-from rinchess_rl.model import ModelInputs, build_model, preset
+from rinchess_rl.model import ModelConfig, ModelInputs, build_model, preset
 from torch import Tensor
 from toy_games import train_tic_tac_toe
 
@@ -74,10 +74,10 @@ def example_transitions(slots: int = 64) -> ChessTransitions:
 
 
 def example_learner(
-    device: torch.device, is_separate: bool = False, **changes: Any
+    device: torch.device, is_separate: bool = False, config: ModelConfig = CONFIG, **changes: Any
 ) -> Learner[ModelInputs]:
     """Return a learner whose networks differ and have biases that are not zero."""
-    agent = Agent(model_check.example_model(CONFIG)).to(device)
+    agent = Agent(model_check.example_model(config)).to(device)
     if is_separate:
         separate_biases(agent)
     learner: Learner[ModelInputs] = Learner(agent, LearnerConfig(**changes))
@@ -100,13 +100,14 @@ def compare_gradients(
     device: torch.device,
     is_separate: bool = False,
     transitions: ChessTransitions | None = None,
+    config: ModelConfig = CONFIG,
 ) -> Difference:
     """Compare loss, predictions, targets, and all gradients of one batch with the CPU."""
     transitions = transitions or example_transitions()
     results = []
     for place in (torch.device("cpu"), device):
         # The CPU is the reference and always computes the original layers.
-        learner = example_learner(place, is_separate and place == device)
+        learner = example_learner(place, is_separate and place == device, config)
         assert isinstance(learner.online, Agent)
         found = learner.compute_gradients(transitions.encode(learner.online))
         values = [torch.tensor([found.loss]), found.predictions.cpu(), found.targets.cpu()]
@@ -152,10 +153,13 @@ def relative_error(found: Tensor, expected: Tensor) -> float:
 
 
 def step_results(
-    device: torch.device, injected: list[dict[str, Tensor]], **changes: Any
+    device: torch.device,
+    injected: list[dict[str, Tensor]],
+    config: ModelConfig = CONFIG,
+    **changes: Any,
 ) -> list[dict[str, Tensor]]:
     """Return what steps with these gradients change, and the moments afterwards."""
-    learner = example_learner(device, **changes)
+    learner = example_learner(device, config=config, **changes)
 
     def state() -> list[dict[str, Tensor]]:
         networks = (learner.online, learner.target)
@@ -179,13 +183,15 @@ def step_results(
     return [*changed, moments]
 
 
-def compare_steps(device: torch.device, **changes: Any) -> StepDifference:
+def compare_steps(
+    device: torch.device, config: ModelConfig = CONFIG, **changes: Any
+) -> StepDifference:
     """Give the CPU and a device the same gradients and compare the steps.
 
     ``changes`` alter the configuration on the device, to test the comparison itself.
     """
     cpu = torch.device("cpu")
-    source = example_learner(cpu)
+    source = example_learner(cpu, config=config)
     transitions = example_transitions()
     assert isinstance(source.online, Agent)
     batch = transitions.encode(source.online)
@@ -194,7 +200,8 @@ def compare_steps(device: torch.device, **changes: Any) -> StepDifference:
         source.compute_gradients(batch)
         injected.append(gradients(source))
         source.apply_gradients()
-    pairs = zip(step_results(device, injected, **changes), step_results(cpu, injected), strict=True)
+    found = step_results(device, injected, config, **changes)
+    pairs = zip(found, step_results(cpu, injected, config), strict=True)
     errors = [max(relative_error(one[name], two[name]) for name in two) for one, two in pairs]
     return StepDifference(*errors)
 
