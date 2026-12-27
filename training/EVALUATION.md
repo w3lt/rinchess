@@ -111,7 +111,9 @@ uv run --locked python examples/checkpoint_run.py resume results/runs/pilot8-1 \
 **Only a new run can have an evaluation.** Older ones have no export of G0, which nobody can make again,
 so they stay as they are. The definition is a part of `run.json`, and its hash is a part of the name of every
 result. `resume` reads it from there, so a run cannot forget its evaluation, and nobody can change it.
-Runs with four agents, with claims as actions, or with another number of shown positions are refused.
+**The kind of device belongs to it too**: a run that was created with `--device mps` cannot go on with the CPU,
+or the other way round. Runs with four agents, with claims as actions, or with another number of shown
+positions are refused.
 
 | | |
 |---|---|
