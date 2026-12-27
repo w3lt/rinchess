@@ -148,7 +148,10 @@ next publication does it. Directories that the run did not publish are never rem
 leave one, as large as a snapshot. `inspect` lists them as `leftovers`, and while nobody writes the run,
 they can be deleted by hand.
 
-`examples/checkpoint_run.py` estimates the space for all generations before the first one.
+`examples/checkpoint_run.py` estimates the space for all generations before the first one. This is
+what they need at most, if all games are as long as the rules allow and nobody pins a snapshot: 216
+MiB for five generations of the pilot, 652 MiB for 100, and 8.3 GiB for 1,000. [Usual
+games](#disk-for-a-long-run) need about half to three quarters of that.
 
 ### Random numbers
 
@@ -163,6 +166,11 @@ No key contains the name of a run, a time, or a directory. The global generators
 after everything that could use them. If anything fails, they stay as they were. If a device cannot
 keep its state, `UnsupportedError` says so, and the run does not go on. New global generators begin
 anywhere; `checkpoint_run.py create` seeds them.
+
+**An evaluation cannot use up the global random numbers of the training.** What a schedule takes is
+put back when it ends, also if it fails or is interrupted. Each generation begins with the global
+random numbers of the published boundary, whatever used them since, as it would in a new process. So
+it has no effect on a run to seed them between two generations.
 
 ### Environment
 
@@ -179,6 +187,8 @@ This is the interface for phase IV-C.5. No schedule is enabled, and exports alon
 
 - A schedule can name fixtures for a new boundary, but never for the initial one. They are committed
   together with it.
+- A definition and a fixture can be any printable text of up to 200 characters. Names that only look
+  alike when they are joined, such as `a/b` with `c` and `a` with `b/c`, are different work.
 - `record_result` publishes one result with the remaining work, and perhaps a decision to stop, as
   one commit about the same snapshot. The same result again changes nothing. Another one for the same
   fixture is a `ConflictError`. After a crash, the work can be done again, and only one result counts.
@@ -225,6 +235,7 @@ A smoke run stays a smoke run.
 ```sh
 uv run --locked python examples/checkpoint_check.py --cpu
 uv run --locked python benchmarks/checkpoint_bench.py --quick --device cpu
+uv run --locked python benchmarks/checkpoint_sparse.py     # the memory of a long run, on the CPU
 ```
 
 On a physical Mac with Apple silicon:
@@ -261,12 +272,39 @@ at most, with the measurement. The networks of the pilot have the same size. Its
 with random games: 2,398 games in 1,000,000 slots are 13.0 MiB, packed in 6 ms and restored with all
 rules in 0.15 s (three repeats).
 
-**An estimate** for a run of the pilot with full memories, no pins, and 70 kB for each report:
+### Disk for a long run
+
+The memory above was full after about ten generations, so 417 rows shared a game. **It does not show
+what a long run needs.** The reservoir spreads the same 200,000 historical rows over more and more
+games, and one row keeps its complete game. `benchmarks/checkpoint_sparse.py` repeats 1,920 real
+random games of 276 plies under new names, and takes a uniform sample of all rows that left the
+queues, which is the law of the reservoir:
+
+| C | different games | `replay.bin` | snapshot |
+|---:|---:|---:|---:|
+| 10 | 2,400 | 13 MiB | 57 MiB |
+| 100 | 23,458 | 44 MiB | 88 MiB |
+| 400 | 78,881 | 134 MiB | 177 MiB |
+| 1,000 | 130,452 | 224 MiB | 268 MiB |
+| no limit, a game for each historical row | 200,000 | 338 MiB | 382 MiB |
+| the same with the longest possible games | 200,000 | 631 MiB | 675 MiB |
+
+The memory at C = 1,000 was really packed, read, and restored (three repeats, median). For the
+memory alone, a publication packs it in 0.3 s, reads it in 0.8 s, and checks and compares it in 0.3 s,
+besides writing five times as many bytes. A resumption reads it and plays all games again in 4.7 s.
+The process needed 2.3 GiB at most, without any network. The other sizes are counted, and the last
+two are calculated.
+
+**A projection** for the pilot with games like these, no pins, and 70 kB for each report:
 
 | C | snapshots | exports | kept | while writing |
 |---:|---|---:|---:|---:|
-| 100 | 3 latest, one of them the milestone | 10 | 290 MiB | 347 MiB |
-| 1,000 | 3 latest and 10 milestones, one of them both | 100 | 1.8 GiB | 1.9 GiB |
+| 100 | 3 latest, one of them the milestone | 10 | 384 MiB | 472 MiB |
+| 1,000 | 3 latest and 10 milestones, one of them both | 100 | 3.6 GiB | 3.9 GiB |
+
+If the history stayed as it is after ten generations, these would be 290 MiB and 1.8 GiB. Trained
+agents can play shorter or longer games. After C = 1,000, each 100 generations add a milestone and
+ten sets of exports, about 380 to 500 MiB.
 
 ## Limits
 

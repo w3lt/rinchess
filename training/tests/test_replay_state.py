@@ -27,7 +27,15 @@ from rinchess_rl.replay import (  # noqa: E402
 )
 from rinchess_rl.replay.identity import advances, stream  # noqa: E402
 from rinchess_rl.replay.state import MemoryState, renamed  # noqa: E402
-from rinchess_rl.replay.storage import pack, same_state, unpack  # noqa: E402
+from rinchess_rl.replay.storage import (  # noqa: E402
+    GAME_BYTES,
+    ROW_BYTES,
+    START_BYTES,
+    game_bytes_at_most,
+    pack,
+    same_state,
+    unpack,
+)
 from rinchess_rl.strict import StateError  # noqa: E402
 
 AGENTS = ("ada", "bob", "cleo")
@@ -87,6 +95,19 @@ def copied(memory: ReplayMemory) -> ReplayMemory:
     found = ReplayMemory(memory.run, AGENTS, memory.rules, seed=memory.seed, config=memory.config)
     found.restore(unpack(json.loads(text), read, found.origin))
     return found
+
+
+def test_the_size_of_a_memory_is_known(memory: ReplayMemory) -> None:
+    state = memory.capture()
+    games = state.games().values()
+    starts = {one.start for one in games}
+    _, arrays = pack(state, memory.origin)
+    rows = len(AGENTS) * (907 + 120)
+    expected = ROW_BYTES * rows + GAME_BYTES * len(games) + START_BYTES * len(starts)
+    expected += sum(len(one.actions) for one in games) + sum(len(one.moves) for one in starts)
+    assert sum(one.nbytes for one in arrays.values()) == expected + 2 * 8
+    largest = max(GAME_BYTES + START_BYTES + len(g.actions) + len(g.start.moves) for g in games)
+    assert largest <= game_bytes_at_most(RULES, STARTS) < 2 * largest
 
 
 def test_the_fixture_has_everything_that_can_be_lost(memory: ReplayMemory) -> None:

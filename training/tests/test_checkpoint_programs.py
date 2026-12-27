@@ -12,6 +12,7 @@ torch = pytest.importorskip("torch")
 import checkpoint_bench  # noqa: E402
 import checkpoint_check  # noqa: E402
 import checkpoint_run  # noqa: E402
+import checkpoint_sparse  # noqa: E402
 import device_check  # noqa: E402
 import population_run  # noqa: E402
 from checkpoint_child import SMALL  # noqa: E402
@@ -145,3 +146,17 @@ def test_the_estimate_counts_shared_snapshots_once(capsys: pytest.CaptureFixture
     assert (one["snapshots"], one["shared"], one["exports"]) == (3, 1, 10)
     assert (two["snapshots"], two["shared"], two["exports"]) == (12, 1, 100)
     assert "not a measurement" in capsys.readouterr().out
+
+
+def test_a_long_history_needs_more_than_a_short_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The program restores its state by the usual code, which checks all of it."""
+    options = ("--completed", 200, "--repeats", 1, "--json", tmp_path / "a.json")
+    run(monkeypatch, checkpoint_sparse, *options)
+    found = json.loads((tmp_path / "a.json").read_text())
+    assert found["measured"]["bytes"] == found["sizes"]["200"] + 2 * 8
+    assert found["sizes"]["10"] < found["sizes"]["100"] < found["sizes"]["200"]
+    assert found["measured"]["games"] == found["games"]["200"] > 10 * found["games"]["10"]
+    assert [one["snapshots"] for one in found["projections"]] == [3, 4]
+    assert "Projection of a run" in capsys.readouterr().out

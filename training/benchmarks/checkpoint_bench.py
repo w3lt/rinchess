@@ -246,7 +246,11 @@ def replay(kind: str, repeats: int) -> dict[str, Any]:
 
 
 def estimate(found: dict[str, Any], memory: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Print how much a run of the pilot keeps. Its networks are as large as those here."""
+    """Print how much a run of the pilot keeps. Its networks are as large as those here.
+
+    The size of a full memory is that after a few generations, when many rows share a game. Later
+    ones are several times as large, see ``checkpoint_sparse.py``.
+    """
     parts = found["bytes"]
     slots = 4 * (PILOT.recent_capacity + PILOT.historical_capacity)
     if memory is not None:
@@ -279,7 +283,7 @@ def estimate(found: dict[str, Any], memory: dict[str, Any] | None) -> list[dict[
             ]
         )
     table(
-        "Estimate for the pilot, not a measurement",
+        "Estimate for the pilot with the memory of a short run, not a measurement",
         ["completed", "snapshots", "exports", "MiB kept", "MiB while writing"],
         rows,
     )
@@ -287,7 +291,7 @@ def estimate(found: dict[str, Any], memory: dict[str, Any] | None) -> list[dict[
         f"\nassumes full memories of {slots:,} slots with {full / MIB:.1f} MiB ({source}), "
         f"{rest / MIB:.1f} MiB of everything else in a snapshot, "
         f"{found['export_bytes'] / MIB:.1f} MiB for a set of exports, {REPORT_BYTES:,} bytes for "
-        "a report, and no pins"
+        "a report, and no pins. A long run needs more, see checkpoint_sparse.py"
     )
     return result
 

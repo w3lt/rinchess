@@ -22,7 +22,14 @@ from rinchess_rl.replay.episodes import (
     from_uci,
     to_uci,
 )
-from rinchess_rl.replay.identity import SCHEMA_VERSION, STREAM_VERSION, GameId, Source
+from rinchess_rl.replay.identity import (
+    SCHEMA_VERSION,
+    STREAM_VERSION,
+    GameId,
+    GameRules,
+    Source,
+)
+from rinchess_rl.replay.starts import StartConfig
 from rinchess_rl.replay.state import Membership, MemoryState, Origin
 from rinchess_rl.replay.tiers import Tier
 from rinchess_rl.strict import OPTIONAL_INT, StateError, items, record, versions
@@ -64,6 +71,27 @@ _GAME = {
 }
 _TIER = {"serials": "<i8", "plies": "<u2"}
 _COUNTS = ("insertions", "evictions", "replacements", "discards")
+
+
+def _width(table: Mapping[str, str]) -> int:
+    return sum(np.dtype(kind).itemsize for kind in table.values())
+
+
+ROW_BYTES = _width(_TIER)
+"""What a slot needs in the arrays."""
+GAME_BYTES = _width(_GAME) + 8
+"""What a game needs besides its actions."""
+START_BYTES = _width(_START) + 8
+"""What a start needs besides its moves. Both legs share it."""
+
+
+def game_bytes_at_most(rules: GameRules, starts: StartConfig) -> int:
+    """Return the most that one game with a start of its own adds to the arrays.
+
+    A derived start continues a game whose own start was not derived.
+    """
+    moves = max(starts.random_depth, starts.capture_depth) + rules.max_plies
+    return GAME_BYTES + 5 * rules.max_plies + START_BYTES + 2 * moves
 
 
 def pack(state: MemoryState, origin: Origin) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:

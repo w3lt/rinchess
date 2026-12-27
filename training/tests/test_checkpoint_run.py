@@ -23,6 +23,7 @@ from checkpoint_child import (  # noqa: E402
 )
 from mutants import mutant  # noqa: E402
 from population_cases import EVERYTHING, different, smoke, without_times  # noqa: E402
+from replay_games import Driver  # noqa: E402
 from rinchess_rl.checkpoint import (  # noqa: E402
     ControlError,
     Fixture,
@@ -49,6 +50,17 @@ from rinchess_rl.population import (  # noqa: E402
     load_exported,
     runner,
 )
+from rinchess_rl.population.state import origin_of  # noqa: E402
+from rinchess_rl.replay import (  # noqa: E402
+    GameRules,
+    Planner,
+    ReplayConfig,
+    ReplayMemory,
+    Source,
+    StartConfig,
+    pair_games,
+)
+from rinchess_rl.replay.storage import pack  # noqa: E402
 from rinchess_rl.strict import dumps  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("one_thread")
@@ -332,6 +344,30 @@ def test_space_is_estimated(tmp_path: Path) -> None:
             run.run_generation()
     used = sum(one.stat().st_size for one in (tmp_path / "a").rglob("*") if one.is_file())
     assert used < estimate
+
+
+def test_the_estimate_holds_if_each_row_keeps_another_game(tmp_path: Path) -> None:
+    """A game can be much larger than its rows, and a long run approaches one row for each."""
+    config = configuration(
+        rules=GameRules(draw_policy="auto", max_plies=400, perspective="actor", history=8),
+        starts=StartConfig(quotas={Source.STANDARD: 5, Source.CAPTURES: 5}),
+        replay=ReplayConfig(recent_capacity=50, historical_capacity=600),
+    )
+    origin = origin_of(config)
+    memory = ReplayMemory(
+        origin.run, origin.agents, origin.rules, seed=origin.seed, config=origin.config
+    )
+    planner = Planner(origin.run, origin.rules, seed=origin.seed, config=config.starts)
+    with ManagedRun.create(tmp_path / "a", config, **OPTIONS) as run:
+        for number in range(3):
+            view = memory.freeze(number)
+            starts = [one for pair in memory.pairs for one in planner.plan(pair, number, view)]
+            view.release()
+            memory.commit(number, Driver(1).play(pair_games(starts), origin.rules))
+            _, arrays = pack(memory.capture(), origin)
+            size = sum(one.nbytes for one in arrays.values())
+            assert size > 1200 * len(memory.capture().games())
+            assert size < run._snapshot_at_most(number + 1) - run._snapshot_at_most(0) < 3 * size
 
 
 def test_another_environment_is_refused(played: Path, tmp_path: Path) -> None:

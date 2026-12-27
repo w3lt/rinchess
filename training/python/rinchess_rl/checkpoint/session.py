@@ -36,6 +36,7 @@ from rinchess_rl.population.config import PopulationConfig
 from rinchess_rl.population.runner import Population
 from rinchess_rl.population.state import Boundary, GenerationReport, games_per_generation
 from rinchess_rl.population.variants import VARIANTS
+from rinchess_rl.replay.storage import ROW_BYTES, game_bytes_at_most
 from rinchess_rl.strict import StateError, record, versions
 
 RUN_FORMAT = "rinchess-run"
@@ -314,29 +315,39 @@ class ManagedRun:
     # Space
 
     def projected_bytes(self, generations: int) -> int:
-        """Return an upper estimate of what more generations add to the directory at most.
+        """Return what more generations add to the directory at most, while the last is written.
 
-        It contains one more complete copy, which exists while a snapshot is written.
+        Assumes that nobody pins snapshots, reads the run all the time, or kills it. The estimate
+        is much more than usual games need, because it assumes that each game is as long as the
+        rules allow and that the memory retains as many different ones as it can.
         """
-        infos = self._sizes()
-        learners = sum(one.bytes for one in infos if one.path.startswith("learner"))
-        others = sum(one.bytes for one in infos) - learners
-        network = 4 * sum(
+        counts = range(self.completed + 1, self.completed + generations + 1)
+        # All of the latest ones exist until the next one is published.
+        kept = {one for one in counts if is_milestone(one)} | set(counts[-RECOVERY - 1 :])
+        exports = sum(map(is_historical, counts)) * (self._network_bytes() + (1 << 20))
+        return sum(map(self._snapshot_at_most, kept)) + exports + generations * (1 << 18)
+
+    def _network_bytes(self) -> int:
+        return 4 * sum(
             one.numel()
             for name in self.config.variants
             for one in self._population.learner(name).online.state_dict().values()
         )
-        config = self.config
-        rows = games_per_generation(config) * config.rules.max_plies
-        tiers = config.replay.recent_capacity + config.replay.historical_capacity
-        grown = min(rows * generations, len(config.variants) * tiers)
-        # A row has a serial number, a ply, and an action. A game with few rows needs more.
-        games = min(grown, games_per_generation(config) * generations)
-        snapshot = max(learners, 4 * network + (1 << 20)) + others + 32 * grown + 1024 * games
-        counts = range(self.completed + 1, self.completed + generations + 1)
-        copies = min(RECOVERY, generations) + 1 + sum(map(is_milestone, counts))
-        exports = sum(map(is_historical, counts)) * (network + (1 << 20))
-        return copies * snapshot + exports + generations * (1 << 18)
+
+    def _snapshot_at_most(self, completed: int) -> int:
+        """Return the largest size of the snapshot of a later boundary."""
+        infos, config = self._sizes(), self.config
+        learners = sum(one.bytes for one in infos if one.path.startswith("learner"))
+        others = sum(one.bytes for one in infos) - learners
+        games = games_per_generation(config) * (completed - self.completed)
+        capacity = config.replay.recent_capacity + config.replay.historical_capacity
+        # Both players insert each ply. The number of rows does not limit the size, because one
+        # row keeps its complete game, and later generations have more of such games.
+        rows = min(2 * games * config.rules.max_plies, len(config.variants) * capacity)
+        memory = ROW_BYTES * rows
+        memory += min(games, rows) * game_bytes_at_most(config.rules, config.starts)
+        # Online, target, and two moments, with the documents that the first snapshot lacks.
+        return max(learners, 4 * self._network_bytes() + (1 << 20)) + others + memory + (1 << 20)
 
     def _sizes(self) -> list[FileInfo]:
         head = self.store.head.snapshot
