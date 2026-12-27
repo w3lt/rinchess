@@ -84,10 +84,11 @@ def read_file(path: Path, limit: int, expected: FileInfo | None = None) -> bytes
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as error:
         raise StateError(f"{path.name} cannot be read: {error.strerror}") from None
+    found = os.fstat(descriptor)
+    if not stat.S_ISREG(found.st_mode):
+        os.close(descriptor)
+        raise StateError(f"{path.name} is no regular file")
     with os.fdopen(descriptor, "rb") as file:
-        found = os.fstat(descriptor)
-        if not stat.S_ISREG(found.st_mode):
-            raise StateError(f"{path.name} is no regular file")
         if found.st_size > limit:
             raise StateError(f"{path.name} has {found.st_size} bytes, more than {limit}")
         if expected is not None and found.st_size != expected.bytes:
