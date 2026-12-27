@@ -132,3 +132,14 @@ def stream(seed: int, purpose: str, *key: str | int) -> _native.Rng:
     under another name.
     """
     return _native.Rng(seed, stream_key(purpose, *key))
+
+
+def advances(first: int, last: int) -> int:
+    """Return how many random numbers a generator produced between two of its states.
+
+    SplitMix64 adds the same odd number each time, so all of its states are on one circle of
+    length 2 ** 64. States of different streams are therefore usually very far from each other.
+    """
+    random = _native.Rng.from_state(0)
+    random.unit()
+    return (last - first) * pow(random.state, -1, 2**64) % 2**64

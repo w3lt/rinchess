@@ -33,7 +33,15 @@ from rinchess_rl.replay.identity import (
     canonical_pair,
     stream,
 )
+from rinchess_rl.replay.state import (
+    Membership,
+    MemoryState,
+    Origin,
+    check_state,
+    verify_games,
+)
 from rinchess_rl.replay.tiers import Tier
+from rinchess_rl.strict import StateError
 
 
 class StaleHandleError(RuntimeError):
@@ -65,23 +73,6 @@ class ReplayConfig:
             value = getattr(self, name)
             if not (math.isfinite(value) and 0 <= value <= 1):
                 raise ValueError(f"{name} must be from 0 to 1, not {value!r}")
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class Membership:
-    """What one agent retains at some moment."""
-
-    recent: Tier
-    historical: Tier
-    reservoir: int
-    """The state of the random numbers that decide what becomes history."""
-    evictions: int = 0
-    """The number of rows that ever left the recent tier."""
-    insertions: int = 0
-    replacements: int = 0
-    discards: int = 0
-    inserted: Mapping[Source, int] = field(default_factory=dict)
-    """Insertions by the realized source of the start."""
 
 
 @dataclass(slots=True)
@@ -522,7 +513,8 @@ class ReplayMemory:
     def state(self) -> dict[str, Any]:
         """Return all counters and states of random numbers as plain data.
 
-        This is what a checkpoint needs besides the rows and the games.
+        ``Population`` compares it to notice other uses of the memory. It lacks the rows, the
+        games, and the counts by source, so nothing can go on from it: see ``capture``.
         """
         return {
             "generation": self._committed.generation,
@@ -539,6 +531,49 @@ class ReplayMemory:
                 for agent, members in self._committed.members.items()
             },
         }
+
+    @property
+    def origin(self) -> Origin:
+        """What a state has to agree with."""
+        return Origin(self.run, self.agents, self.rules, self.seed, self.config)
+
+    def capture(self) -> MemoryState:
+        """Return everything that later commits, views, and draws depend on.
+
+        Raises ``StateError`` if a view or a draw was not released: whoever holds it has not
+        finished, and it is no part of the state.
+        """
+        if open_ := sum(handle._games is not None for handle in self._handles):
+            raise StateError(f"{open_} views or draws were not released")
+        return MemoryState(
+            generation=self._committed.generation,
+            serial=self._committed.serial,
+            members=dict(self._committed.members),
+            draws={agent: one.random.state for agent, one in self._samplers.items()},
+            drawn={agent: dict(one.drawn) for agent, one in self._samplers.items()},
+        )
+
+    def restore(self, state: MemoryState, *, has_verified_games: bool = False) -> None:
+        """Continue from the result of ``capture``. Only a new memory can do that.
+
+        Nothing is committed or drawn again. All games are played again by the rules, unless the
+        caller has just done that. Raises ``StateError``, and then nothing has changed.
+        """
+        is_new = self._committed.generation is None and not any(
+            one.drawn for one in self._samplers.values()
+        )
+        if not is_new or any(handle._games is not None for handle in self._handles):
+            raise StateError("only a new memory can be restored")
+        check_state(state, self.origin)
+        if not has_verified_games:
+            verify_games(state, self.workers)
+        samplers = {
+            agent: _Sampler(_native.Rng.from_state(state.draws[agent]), Counter(state.drawn[agent]))
+            for agent in self.agents
+        }
+        members = {agent: state.members[agent] for agent in self.agents}
+        self._samplers = samplers
+        self._committed = _Committed(state.generation, state.serial, members)
 
 
 def _prefix_bytes(episodes: Any) -> int:
