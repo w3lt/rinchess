@@ -169,6 +169,12 @@ result.
 Every pair gets 20 starts in each generation, in an order of its own. Both agents play each of
 them once with White and once with Black, after the same moves.
 
+These are the quotas of `StartConfig`. `Planner.plan(..., quotas=...)` takes others for one pair and one
+generation. A population of eight instances uses that: a pair gets 10 starts, by two quotas that take turns
+and together are the 20 of this table, see [POPULATION.md](POPULATION.md#all-pairs-and-two-quotas).
+`requested_sources` returns the requests of a pair in their order from the seed, the pair, the generation,
+and the quotas, so that games can be compared with them later.
+
 | Source | Of 20 | How |
 |---|---:|---|
 | `standard` | 8 | the initial position |
@@ -195,7 +201,7 @@ them once with White and once with Black, after the same moves.
 The planner needs the same run, seed, and rules as the memory, and rejects views of others.
 
 In the first generation there are no parents, so of 120 starts for four agents 72 are standard, 30
-random, and 18 capture-biased.
+random, and 18 capture-biased. Of 280 starts for eight instances these are 168, 70, and 42.
 
 ## Random numbers
 

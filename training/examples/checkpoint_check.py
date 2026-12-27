@@ -3,13 +3,14 @@
 1. On the CPU, with one thread and deterministic operations: a run that is stored, closed, and
    resumed must equal one that never was, in every bit. A matched fork must do the same as its
    parent. A damaged file must be noticed, and a recovery must go on from an earlier boundary.
-2. On every other device: after real updates of all four agents, every stored number must come
+2. On every other device: after real updates of all agents, every stored number must come
    back exactly, on the right device, and the generator of the device must go on with the same
    numbers. This is about storage and allows no difference.
 3. There, the restored learners and the ones that were never stored make one update with the
    same batch. That is about computing, so it is measured and compared with the tolerances of
    ``learner_check.py``. A device need not repeat its own gradients, which is shown next to it.
 
+``--profile smoke8`` does all of this with eight instances and needs up to 1.5 GiB on the disk.
 Nothing here trains for long or measures how well anybody plays.
 """
 
@@ -49,19 +50,27 @@ from rinchess_rl.checkpoint.snapshot import Snapshot, read_snapshot, snapshot_di
 from rinchess_rl.learning import Learner
 from rinchess_rl.model import ModelInputs
 from rinchess_rl.population import (
-    AGENTS,
     Population,
     PopulationConfig,
     PopulationState,
     manifest,
+    smoke8_config,
     smoke_config,
 )
 from rinchess_rl.replay.state import renamed
 from torch import Tensor
 
+CARRIES = {"smoke": [96, 32, 128], "smoke8": [0, 128, 256, 64]}
+"""The carry after each generation of both runs."""
 
-def configuration(seed: int) -> PopulationConfig:
-    """Return a run that learns from its first generation on and always has a carry."""
+
+def configuration(seed: int, profile: str = "smoke") -> PopulationConfig:
+    """Return a run that always has a carry when it learns: four agents or eight instances.
+
+    The four agents learn from their first generation on, and the others from the second one.
+    """
+    if profile == "smoke8":
+        return smoke8_config(seed=seed)
     return replace(smoke_config(seed=seed), warmup=0, replay_ratio=Fraction(1, 5))
 
 
@@ -75,23 +84,23 @@ def state_differences(one: PopulationState, two: PopulationState) -> list[str]:
     return snapshot_differences(first, second)
 
 
-def check_continuation(place: Path, seed: int) -> dict[str, Any]:
+def check_continuation(place: Path, seed: int, profile: str = "smoke") -> dict[str, Any]:
     """Compare a run that is resumed after every generation with one that is never stored."""
-    usual = Population(configuration(seed), workers=1)
+    usual = Population(configuration(seed, profile), workers=1)
     ManagedRun.create(place, usual.config, workers=1, is_strict=True).close()
-    found = []
-    for _ in range(3):
+    found, carries = [], CARRIES[profile]
+    for _ in carries:
         with ManagedRun.resume(place, workers=1) as run:
             report = run.run_generation().report
             usual.run_generation()
             wrong = state_differences(run.population.capture(), usual.capture())
             require(not wrong, f"a resumed run differs from an uninterrupted one: {wrong}")
         found.append({"updates": report.steps, "carry": report.carry})
-    require([one["carry"] for one in found] == [96, 32, 128], f"the carry: {found}")
+    require([one["carry"] for one in found] == carries, f"the carry: {found}")
     verified = verify(place)
     print(
-        f"cpu: 3 generations, resumed before each one, equal an uninterrupted run in every bit; "
-        f"updates and carry {[tuple(one.values()) for one in found]}, "
+        f"cpu: {len(carries)} generations, resumed before each one, equal an uninterrupted run in "
+        f"every bit; updates and carry {[tuple(one.values()) for one in found]}, "
         f"{verified.games} games were played again"
     )
     return {"generations": found, "is_bitwise_equal": True, "bytes": size_of(place)}
@@ -121,7 +130,8 @@ def check_branches(place: Path, parent: Path) -> dict[str, Any]:
     print("cpu: a matched fork did the same as its parent, apart from the name of the run")
 
     rows = inspect(copy)["snapshots"]
-    last = copy / "snapshots" / rows[-1]["snapshot"] / "learner-gamma.bin"
+    agent = list(source.config.variants)[-1]
+    last = copy / "snapshots" / rows[-1]["snapshot"] / f"learner-{agent}.bin"
     data = bytearray(last.read_bytes())
     data[len(data) // 2] ^= 1
     last.write_bytes(data)
@@ -231,10 +241,13 @@ def compare_next_update(
     return result
 
 
-def check_device(place: Path, device: torch.device, seed: int) -> dict[str, Any]:
+def check_device(
+    place: Path, device: torch.device, seed: int, profile: str = "smoke"
+) -> dict[str, Any]:
     """Store and restore a run on an accelerator, and compare the next update."""
     has_defect = ignores_bias(device)
-    run = ManagedRun.create(place / "a", configuration(seed), device)
+    run = ManagedRun.create(place / "a", configuration(seed, profile), device)
+    agents = tuple(run.config.variants)
     for _ in range(3):
         run.run_generation()
     updates = run.boundary.updates
@@ -254,7 +267,7 @@ def check_device(place: Path, device: torch.device, seed: int) -> dict[str, Any]
         ManagedRun.resume(place / "c", device).close()  # Must go back to the same numbers.
         expected.append(torch.rand(64, device=device).cpu())
         require(torch.equal(*expected), f"{device}: the next random numbers differ")
-        for name in AGENTS:
+        for name in agents:
             places = places_of(again.population.learner(name))
             right = {"networks": {device.type}, "moments": {device.type}}
             require(
@@ -265,7 +278,7 @@ def check_device(place: Path, device: torch.device, seed: int) -> dict[str, Any]
         print(f"{device}: after {updates} updates, every stored number came back exactly")
         errors = {
             name: compare_next_update(run.population.learner(name), again.population.learner(name))
-            for name in AGENTS
+            for name in agents
         }
     run.close()
     for name, found in errors.items():
@@ -296,6 +309,9 @@ def main() -> None:
     )
     parser.add_argument("--require", help="fail unless this device exists, such as mps")
     parser.add_argument("--cpu", action="store_true", help="do not check any other device")
+    parser.add_argument(
+        "--profile", choices=CARRIES, default="smoke", help="four agents, or eight instances"
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--json", type=Path, help="also write a summary to this file")
     options = parser.parse_args()
@@ -309,7 +325,7 @@ def main() -> None:
         raise SystemExit(f"there is no device {options.require}")
 
     summary: dict[str, Any] = {
-        "manifest": manifest(configuration(options.seed), torch.device("cpu")),
+        "manifest": manifest(configuration(options.seed, options.profile), torch.device("cpu")),
         "devices": dict.fromkeys(("mps", "cuda")),
     }
     with tempfile.TemporaryDirectory(prefix="rinchess-checkpoint-") as directory:
@@ -318,11 +334,12 @@ def main() -> None:
         for device in devices:
             if device.type != "cpu" and not options.cpu:
                 (place / device.type).mkdir()
-                found = check_device(place / device.type, device, options.seed)
+                found = check_device(place / device.type, device, options.seed, options.profile)
                 summary["devices"][device.type] = found
+                shutil.rmtree(place / device.type)  # Three copies of a run need much space.
         use_strict_profile()
         (place / "cpu").mkdir()
-        summary["cpu"] = check_continuation(place / "cpu" / "run", options.seed)
+        summary["cpu"] = check_continuation(place / "cpu" / "run", options.seed, options.profile)
         summary["cpu"] |= check_branches(place / "cpu", place / "cpu" / "run")
     for kind, found in summary["devices"].items():
         if found is None:

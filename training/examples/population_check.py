@@ -1,22 +1,27 @@
-"""Run three tiny generations of the real population, and compare devices for each network.
+"""Run a few tiny generations of the real population, and compare devices for each network.
 
 1. Four agents play twelve games of four plies in each generation, on the CPU. The first
    generation only collects, the second and the third one also pay for one update of each agent.
-   All counts are known in advance. Then every agent goes through a file and back.
+   All counts are known in advance. Then every agent goes through a file and back. With
+   ``--profile smoke8``, eight instances play 56 games in each of four generations, which pay
+   for 0, 1, 1, and 2 updates.
 2. On every other device, the values, gradients, and updates of all three architectures are
    compared with the CPU, steps of the optimizer separately for equal gradients, and the
-   weights of sparse attention with their definition in FP64. Then the same three generations
-   run there.
+   weights of sparse attention with their definition in FP64. Then the same generations run
+   there.
 
-These networks have made two updates with eight rows each. They are thrown away, and nothing
-here measures how well anybody plays.
+These networks have made at most four updates with eight rows each. They are thrown away, and
+nothing here measures how well anybody plays.
 """
 
 import argparse
+import itertools
 import json
 import math
 import platform
 import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -28,12 +33,13 @@ from model_check import ignores_bias
 from rinchess_rl.model import ModelConfig, build_model, prepare, preset
 from rinchess_rl.model.sparse import entmax15
 from rinchess_rl.population import (
-    AGENTS,
     PILOT_VARIANTS,
     Population,
+    PopulationConfig,
     load_exported,
     manifest,
     save_exported,
+    smoke8_config,
     smoke_config,
 )
 from rinchess_rl.population.probes import inspection_logits, probe_observation
@@ -54,23 +60,51 @@ UPDATE_TOLERANCE = 1e-3
 """Allowed relative difference of the loss and of the norm of all gradients of an update."""
 
 
+@dataclass(frozen=True)
+class Profile:
+    """A tiny run, and what must come out of it. The numbers are written out, not computed."""
+
+    configure: Callable[..., PopulationConfig]
+    games: int
+    each: int
+    """New insertions of each agent in each generation, all of them from games of four plies."""
+    budget: tuple[tuple[int, int], ...]
+    """Updates of each agent, and units of the carry, for each generation."""
+    cooler_and_warmer: tuple[tuple[str, str], ...]
+    """Pairs of a usual agent and an exploratory one."""
+
+
+PROFILES = {
+    "smoke": Profile(smoke_config, 12, 24, ((0, 0), (1, 0), (1, 0)), (("alpha", "delta"),)),
+    "smoke8": Profile(
+        smoke8_config,
+        56,
+        56,
+        ((0, 0), (1, 128), (1, 256), (2, 64)),
+        (("alpha1", "delta1"), ("alpha2", "delta2")),
+    ),
+}
+
+
 def require(is_right: bool, message: str) -> None:
     """End the program if something is wrong."""
     if not is_right:
         raise SystemExit(f"WRONG: {message}")
 
 
-def run_smoke(device: torch.device, seed: int) -> dict[str, Any]:
-    """Run three generations, check all counts, and return the reports."""
-    config = smoke_config(seed=seed)
+def run_smoke(device: torch.device, seed: int, profile: Profile) -> dict[str, Any]:
+    """Run all generations, check all counts, and return the reports."""
+    config = profile.configure(seed=seed)
+    agents = tuple(config.variants)
     population = Population(config, device)
-    prints = [{name: fingerprint(population.learner(name).online) for name in AGENTS}]
+    prints = [{name: fingerprint(population.learner(name).online) for name in agents}]
+    require(len(set(prints[0].values())) == len(agents), "two agents begin with one network")
     reports = []
-    for number in range(3):
+    for number, expected_budget in enumerate(profile.budget):
         report = population.run_generation()
         found = report.to_dict()
         reports.append(found)
-        prints.append({name: fingerprint(population.learner(name).online) for name in AGENTS})
+        prints.append({name: fingerprint(population.learner(name).online) for name in agents})
         budget, seconds = found["budget"], found["seconds"]
         print(
             f"{device}: generation {number}: {found['games']['games']} games, "
@@ -78,20 +112,28 @@ def run_smoke(device: torch.device, seed: int) -> dict[str, Any]:
             f"{report.steps} updates of each agent, carry {budget['carry_out_rows_per_learner']} "
             f"rows, {seconds['all']:.1f} s"
         )
-        require(found["games"]["plies"] == 48 and report.insertions == 96, "the number of plies")
-        expected = dict.fromkeys(AGENTS, 24 * (number + 1))
+        plies = 4 * profile.games
+        require(found["games"]["games"] == profile.games, "the number of games")
+        require(found["games"]["plies"] == plies, "the number of plies")
+        require(report.insertions == 2 * plies, "the number of insertions")
+        pairs = {"+".join(pair): 2 for pair in itertools.combinations(agents, 2)}
+        require(found["games"]["games_of_pairs"] == pairs, "the games of each pair")
+        expected = dict.fromkeys(agents, profile.each * (number + 1))
         require(budget["cumulative_insertions"] == expected, "the insertions of the agents")
-        require(report.steps == (number > 0) and report.carry == 0, "the budget")
-        for name in AGENTS:
+        require((report.steps, report.carry) == expected_budget, "the budget")
+        for name in agents:
             has_changed = prints[-1][name] != prints[-2][name]
-            require(has_changed == (number > 0), f"{name} should have learned exactly if it paid")
-    policies = {name: reports[2]["agents"][name]["policy"] for name in AGENTS}
-    require(policies["alpha"]["epsilon"] < 1, "the schedule did not advance")
-    require(
-        policies["delta"]["temperature"] > policies["alpha"]["temperature"],
-        "the exploratory agent must stay warmer",
-    )
-    for name in AGENTS:
+            require(
+                has_changed == (report.steps > 0), f"{name} should have learned exactly if it paid"
+            )
+    policies = {name: reports[-1]["agents"][name]["policy"] for name in agents}
+    for usual, warmer in profile.cooler_and_warmer:
+        require(policies[usual]["epsilon"] < 1, "the schedule did not advance")
+        require(
+            policies[warmer]["temperature"] > policies[usual]["temperature"],
+            "the exploratory agent must stay warmer",
+        )
+    for name in agents:
         learner = population.learner(name)
         places = {p.device.type for n in (learner.online, learner.target) for p in n.parameters()}
         require(places == {device.type}, f"the networks of {name} are on {places}")
@@ -103,7 +145,7 @@ def check_files(population: Population) -> None:
     """Write every agent to a file, read it, and compare its values bit for bit."""
     observation = probe_observation(8)
     with tempfile.TemporaryDirectory() as directory, torch.no_grad():
-        for name in AGENTS:
+        for name, variant in population.config.variants.items():
             original, path = population.exported(name), Path(directory) / name
             save_exported(original, path)
             found = load_exported(path)
@@ -112,7 +154,7 @@ def check_files(population: Population) -> None:
             # Several threads can round the same computation differently.
             distance = (found.agent(inputs) - original.agent(inputs)).abs().max().item()
             require(is_same and distance < 1e-5, f"the file of {name}")
-            require(found.variant == PILOT_VARIANTS[name], f"the variant of {name}")
+            require(found.variant == variant, f"the variant of {name}")
 
 
 def boundary_logits() -> Tensor:
@@ -190,7 +232,7 @@ def check_architecture(device: torch.device, name: str, is_separate: bool) -> di
     }
 
 
-def check_device(device: torch.device, seed: int) -> dict[str, Any]:
+def check_device(device: torch.device, seed: int, profile: Profile) -> dict[str, Any]:
     """Compare a device with the CPU, and run the population there."""
     support = compare_support(device)
     print(
@@ -208,7 +250,7 @@ def check_device(device: torch.device, seed: int) -> dict[str, Any]:
         summary["bias_added_separately"] = separate
         is_only = support["is_accepted"] and all(one["is_accepted"] for one in separate.values())
         print(f"{device}: {'nothing else is wrong' if is_only else 'MORE IS WRONG'}")
-    summary["smoke"] = run_smoke(device, seed)
+    summary["smoke"] = run_smoke(device, seed, profile)
     return summary | {
         "has_bias_defect": has_defect,
         "is_virtual": device.type == "mps" and is_virtual_mac(),
@@ -221,6 +263,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require", help="fail unless this device exists, such as mps")
     parser.add_argument("--cpu", action="store_true", help="do not check any other device")
+    parser.add_argument(
+        "--profile", choices=PROFILES, default="smoke", help="four agents, or eight instances"
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--json", type=Path, help="also write a summary to this file")
     options = parser.parse_args()
@@ -234,14 +279,15 @@ def main() -> None:
         raise SystemExit(f"there is no device {options.require}")
 
     cpu = torch.device("cpu")
-    summary: dict[str, Any] = {"manifest": manifest(smoke_config(seed=options.seed), cpu)}
+    profile = PROFILES[options.profile]
+    summary: dict[str, Any] = {"manifest": manifest(profile.configure(seed=options.seed), cpu)}
     support = compare_support(cpu)
     require(support["is_accepted"], f"the weights of sparse attention on the CPU: {support}")
-    summary["cpu"] = {"support": support, "smoke": run_smoke(cpu, options.seed)}
+    summary["cpu"] = {"support": support, "smoke": run_smoke(cpu, options.seed, profile)}
     summary["devices"] = dict.fromkeys(("mps", "cuda"))
     for device in devices:
         if device.type != "cpu" and not options.cpu:
-            summary["devices"][device.type] = check_device(device, options.seed)
+            summary["devices"][device.type] = check_device(device, options.seed, profile)
     for kind, found in summary["devices"].items():
         if found is None:
             reason = "not tested because of --cpu" if kind in kinds else "untested, not available"

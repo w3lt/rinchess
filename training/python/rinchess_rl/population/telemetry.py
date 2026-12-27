@@ -13,8 +13,10 @@ from numpy.typing import ArrayLike
 from rinchess_rl.env import END_REASONS
 from rinchess_rl.learning.learner import UpdateReport
 from rinchess_rl.population.collect import Collection, Decisions
+from rinchess_rl.population.config import PopulationConfig
 from rinchess_rl.population.policy import Exploration
-from rinchess_rl.replay.episodes import Episode
+from rinchess_rl.population.tournament import QUOTA_VERSION, ROSTER_VERSION, Tournament
+from rinchess_rl.replay.episodes import Episode, PlannedStart
 
 QUANTILES = (0.0, 0.05, 0.25, 0.5, 0.75, 0.95, 1.0)
 
@@ -87,6 +89,61 @@ def describe_play(collection: Collection, episodes: Sequence[Episode]) -> dict[s
         "evaluated_rows_histogram": _histogram(collection.batches),
         "padded_actions": collection.padded_actions,
         "environment_steps": collection.environment_steps,
+    }
+
+
+def _sources(starts: Sequence[PlannedStart]) -> dict[str, Any]:
+    """Count starts, each once although two games begin with it."""
+    fallbacks = Counter(one.fallback for one in starts if one.fallback is not None)
+    return {
+        "requested": dict(sorted(Counter(one.requested.value for one in starts).items())),
+        "realized": dict(sorted(Counter(one.realized.value for one in starts).items())),
+        "fallbacks": dict(sorted(fallbacks.items())),
+    }
+
+
+def describe_tournament(
+    config: PopulationConfig, layout: Tournament, generation: int, starts: Sequence[PlannedStart]
+) -> dict[str, Any]:
+    """Describe what each pair of a tournament got."""
+    return {
+        "roster_version": ROSTER_VERSION,
+        "quota_version": QUOTA_VERSION,
+        "pairs": {
+            "+".join(pair): {
+                "quotas": "A" if layout.has_first(pair, generation) else "B",
+                **_sources([one for one in starts if one.pair == pair]),
+            }
+            for pair in config.pairs
+        },
+    }
+
+
+def describe_instance(
+    name: str,
+    layout: Tournament,
+    generation: int,
+    starts: Sequence[PlannedStart],
+    episodes: Sequence[Episode],
+) -> dict[str, Any]:
+    """Describe the place of one instance in a tournament, and what it played there."""
+    own = [one for one in episodes if name in one.id.pair]
+    opponents = {}
+    for other in sorted(set(layout.roster) - {name}):
+        games = [one for one in own if other in one.id.pair]
+        opponents[other] = {
+            "white": sum(one.id.white == name for one in games),
+            "black": sum(one.id.black == name for one in games),
+            "plies": sum(one.plies for one in games),
+        }
+    pairs = {one.id.pair for one in own}
+    first = sum(layout.has_first(pair, generation) for pair in pairs)
+    return {
+        **layout.roster[name].to_dict(),
+        "opponents": opponents,
+        "pairs_by_quotas": {"A": first, "B": len(pairs) - first},
+        "starts": _sources([one for one in starts if name in one.pair]),
+        "plies": sum(one.plies for one in own),
     }
 
 

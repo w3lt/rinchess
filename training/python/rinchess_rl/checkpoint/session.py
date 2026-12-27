@@ -40,7 +40,13 @@ from rinchess_rl.replay.storage import ROW_BYTES, game_bytes_at_most
 from rinchess_rl.strict import StateError, record, versions
 
 RUN_FORMAT = "rinchess-run"
-RUN_VERSION = 1
+RUN_VERSIONS = (1, 2)
+"""See ``PopulationConfig.record_version``."""
+
+AGENT_BYTES = 1 << 18
+"""The most that the files of one agent need besides its numbers, in a snapshot or an export."""
+REPORT_BYTES = 1 << 16
+"""The most that a report needs for each agent: once as an event, and once as a line for people."""
 
 type Schedule = Callable[[int, str], Iterable[Fixture]]
 """Returns the work that a new boundary needs, from its completed count and its snapshot.
@@ -60,7 +66,7 @@ def identity_document(
     """Return the content of ``run.json``."""
     return {
         "format": RUN_FORMAT,
-        "version": RUN_VERSION,
+        "version": config.record_version,
         "run": config.run,
         "branch": new_branch(),
         "kind": kind,
@@ -81,8 +87,11 @@ def check_identity(document: dict[str, Any]) -> PopulationConfig:
         configuration=dict,
         receipt=(dict, type(None)),
     )
-    versions(document, label, format=RUN_FORMAT, version=RUN_VERSION)
+    versions(document, label, format=RUN_FORMAT)
+    if document["version"] not in RUN_VERSIONS:
+        raise StateError(f"{label}: this program does not read version {document['version']}")
     config = PopulationConfig.from_record(document["configuration"])
+    versions(document, label, version=config.record_version)
     if (config.run, config.identity()) != (document["run"], document["configuration_sha256"]):
         raise StateError("run.json contradicts itself")
     return config
@@ -324,8 +333,10 @@ class ManagedRun:
         counts = range(self.completed + 1, self.completed + generations + 1)
         # All of the latest ones exist until the next one is published.
         kept = {one for one in counts if is_milestone(one)} | set(counts[-RECOVERY - 1 :])
-        exports = sum(map(is_historical, counts)) * (self._network_bytes() + (1 << 20))
-        return sum(map(self._snapshot_at_most, kept)) + exports + generations * (1 << 18)
+        agents = len(self.config.variants)
+        exports = sum(map(is_historical, counts)) * (self._network_bytes() + agents * AGENT_BYTES)
+        reports = generations * agents * REPORT_BYTES
+        return sum(map(self._snapshot_at_most, kept)) + exports + reports
 
     def _network_bytes(self) -> int:
         return 4 * sum(
@@ -347,7 +358,8 @@ class ManagedRun:
         memory = ROW_BYTES * rows
         memory += min(games, rows) * game_bytes_at_most(config.rules, config.starts)
         # Online, target, and two moments, with the documents that the first snapshot lacks.
-        return max(learners, 4 * self._network_bytes() + (1 << 20)) + others + memory + (1 << 20)
+        documents = len(config.variants) * AGENT_BYTES
+        return max(learners, 4 * self._network_bytes() + documents) + others + memory + (1 << 20)
 
     def _sizes(self) -> list[FileInfo]:
         head = self.store.head.snapshot

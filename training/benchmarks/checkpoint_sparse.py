@@ -11,6 +11,10 @@ largest state is then packed, read, and restored by the usual code, which checks
 plays all games again. The sizes at other boundaries are counted without packing them.
 
 Games of trained agents can have other lengths. The last table shows what that can change at most.
+
+``--profile pilot8`` does this for eight instances, with their real pairs and quotas. Packing 1,000
+generations would need about 4 GiB of memory, so ``--measured`` can pack a smaller boundary. All
+sizes of ``replay.bin`` are counted in the same way, which is compared with the packed one.
 """
 
 import argparse
@@ -31,7 +35,7 @@ from numpy.typing import NDArray
 from rinchess_rl import _native
 from rinchess_rl.checkpoint.arrays import chunks, contents, parse
 from rinchess_rl.checkpoint.retention import HISTORICAL, MILESTONE, RECOVERY
-from rinchess_rl.population import PopulationConfig
+from rinchess_rl.population import PopulationConfig, pilot8_config
 from rinchess_rl.population.state import games_per_generation, origin_of
 from rinchess_rl.replay import Episode, Planner, ReplayMemory, Source, pair_games
 from rinchess_rl.replay.identity import advances, stream
@@ -52,46 +56,65 @@ sys.path.append(str(Path(__file__).parent.parent / "examples"))
 from replay_games import Driver
 
 MIB = 2**20
-CONFIG = PopulationConfig(run="pilot", seed=0)
-FIXED = 43.9 * MIB
-"""Networks, moments, and documents of a snapshot, by ``checkpoint_bench.py``."""
-EXPORTS = 11.3 * MIB
-"""One set, by the same measurement."""
-REPORT = 70_000
-"""A report of the pilot with its probes, and its commit."""
+
+
+@dataclass(frozen=True)
+class Profile:
+    """One experiment, and what its snapshots contain besides the memories, in bytes."""
+
+    config: PopulationConfig
+    fixed: float
+    """Networks, moments, and documents of a snapshot, by ``checkpoint_bench.py``."""
+    exports: float
+    """One set, by the same measurement."""
+    report: int
+    """A report of the pilot with its probes, and its commit."""
+
+
+PROFILES = {
+    "pilot": Profile(PopulationConfig(run="pilot", seed=0), 43.9 * MIB, 11.3 * MIB, 70_000),
+    "pilot8": Profile(pilot8_config(seed=0), 87.8 * MIB, 22.6 * MIB, 330_000),
+}
 
 
 @dataclass(frozen=True)
 class Pool:
     """Real generations, which are repeated."""
 
+    config: PopulationConfig
     games: list[list[Episode]]
     """By generation, in the order of their serial numbers."""
 
     @classmethod
-    def play(cls, generations: int) -> "Pool":
+    def play(cls, config: PopulationConfig, generations: int) -> "Pool":
         """Play random games from planned starts. Only the first ones have no parents."""
         memory = ReplayMemory(
-            CONFIG.run,
-            tuple(CONFIG.variants),
-            CONFIG.rules,
-            seed=CONFIG.seed,
-            config=CONFIG.replay,
+            config.run,
+            tuple(config.variants),
+            config.rules,
+            seed=config.seed,
+            config=config.replay,
         )
-        planner = Planner(CONFIG.run, CONFIG.rules, seed=CONFIG.seed, config=CONFIG.starts)
+        planner = Planner(config.run, config.rules, seed=config.seed, config=config.starts)
         found = []
         for generation in range(generations):
             view = memory.freeze(generation)
-            starts = [one for pair in memory.pairs for one in planner.plan(pair, generation, view)]
+            starts = [
+                one
+                for pair in memory.pairs
+                for one in planner.plan(
+                    pair, generation, view, quotas=config.quotas(pair, generation)
+                )
+            ]
             view.release()
-            played = Driver(CONFIG.seed).play(pair_games(starts), CONFIG.rules, slots=240)
+            played = Driver(config.seed).play(pair_games(starts), config.rules, slots=240)
             memory.commit(generation, played)
             found.append(sorted(played, key=lambda one: one.id))
-        return cls(found)
+        return cls(config, found)
 
     def at(self, serial: int) -> Episode:
         """Return the game that is repeated for a serial number."""
-        generation, place = divmod(serial, games_per_generation(CONFIG))
+        generation, place = divmod(serial, games_per_generation(self.config))
         return self.games[generation % len(self.games)][place]
 
     def copies(self, serials: NDArray[np.int64]) -> dict[int, Episode]:
@@ -99,7 +122,7 @@ class Pool:
         found, starts = {}, {}
         for serial in serials.tolist():
             one = self.at(serial)
-            generation = serial // games_per_generation(CONFIG)
+            generation = serial // games_per_generation(self.config)
             key = generation, one.start.pair, one.start.ordinal
             if key not in starts:
                 moves = bytes(bytearray(one.start.moves))
@@ -128,7 +151,7 @@ class Rows:
 
 def sample(pool: Pool, agent: str, completed: int, random: np.random.Generator) -> Rows:
     """Return the recent rows, and a uniform sample of all older ones."""
-    each = games_per_generation(CONFIG)
+    each = games_per_generation(pool.config)
     period = [game for generation in pool.games for game in generation]
     is_own = np.array([agent in game.start.pair for game in period])
     lengths = np.array([game.plies for game in period])
@@ -142,8 +165,8 @@ def sample(pool: Pool, agent: str, completed: int, random: np.random.Generator) 
         return serials[games], (places - ends[games] + plies[games]).astype(np.uint16)
 
     total = int(ends[-1])
-    evicted = max(0, total - CONFIG.replay.recent_capacity)
-    kept = min(evicted, CONFIG.replay.historical_capacity)
+    evicted = max(0, total - pool.config.replay.recent_capacity)
+    kept = min(evicted, pool.config.replay.historical_capacity)
     inserted: Counter[Source] = Counter()
     for serial, count in zip(serials.tolist(), plies.tolist(), strict=True):
         inserted[period[serial % len(period)].start.realized] += count
@@ -164,7 +187,7 @@ def retained(rows: dict[str, Rows]) -> NDArray[np.int64]:
 
 def counted(pool: Pool, rows: dict[str, Rows], serials: NDArray[np.int64]) -> int:
     """Return the size of ``replay.bin`` without making it."""
-    each = games_per_generation(CONFIG)
+    each = games_per_generation(pool.config)
     slots = sum(len(part[0]) for one in rows.values() for part in (one.recent, one.historical))
     starts = np.unique(serials // 2)  # The two legs of a start follow each other.
     actions = np.array([len(game.actions) for generation in pool.games for game in generation])
@@ -177,10 +200,10 @@ def counted(pool: Pool, rows: dict[str, Rows], serials: NDArray[np.int64]) -> in
 def state_of(pool: Pool, rows: dict[str, Rows], completed: int) -> MemoryState:
     """Return a state that a memory accepts."""
     games = pool.copies(retained(rows))
-    members, capacity = {}, CONFIG.replay.historical_capacity
+    members, capacity = {}, pool.config.replay.historical_capacity
     for agent, one in rows.items():
         kept, evictions = len(one.historical[0]), one.insertions - len(one.recent[0])
-        random = stream(CONFIG.seed, "reservoir", agent)
+        random = stream(pool.config.seed, "reservoir", agent)
         # Each row after the first ones needs one random number. One number moves the state by 1.
         odd = _native.Rng.from_state(0)
         odd.unit()
@@ -199,8 +222,8 @@ def state_of(pool: Pool, rows: dict[str, Rows], completed: int) -> MemoryState:
             discards=choices - replaced,
             inserted=dict(one.inserted),
         )
-    draws = {agent: stream(CONFIG.seed, "draws", agent).state for agent in rows}
-    serial = completed * games_per_generation(CONFIG)
+    draws = {agent: stream(pool.config.seed, "draws", agent).state for agent in rows}
+    serial = completed * games_per_generation(pool.config)
     return MemoryState(completed - 1, serial, members, draws, {agent: {} for agent in rows})
 
 
@@ -221,7 +244,7 @@ def unpacked(document: Any, rows: Any, data: bytes, origin: Origin) -> MemorySta
 
 def measure(pool: Pool, rows: dict[str, Rows], completed: int, repeats: int) -> dict[str, Any]:
     """Pack, read, and restore a complete memory by the usual code."""
-    origin = origin_of(CONFIG)
+    origin = origin_of(pool.config)
     state = state_of(pool, rows, completed)
     times: dict[str, list[float]] = {}
     for _ in range(repeats):
@@ -260,14 +283,32 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    parser.add_argument(
+        "--profile", choices=PROFILES, default="pilot", help="four agents, or eight"
+    )
     parser.add_argument("--completed", type=int, default=1000, help="generations of the run")
+    parser.add_argument(
+        "--measured", type=int, help="pack this boundary instead of the last one, with less memory"
+    )
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--json", type=Path, help="also write all numbers to this file")
     options = parser.parse_args()
     if options.completed < MILESTONE or options.repeats < 1:
         parser.error(f"there must be {MILESTONE} generations and one repeat")
+    measured = options.completed if options.measured is None else options.measured
+    if not 10 <= measured <= options.completed:
+        parser.error("--measured must be from 10 to --completed")
+    profile = PROFILES[options.profile]
+    config, fixed = profile.config, profile.fixed
+    names = list(config.variants)
+    if options.profile == "pilot8":
+        print(
+            "WARNING: packing the memories of eight instances needs much memory. It was 1.2 GiB "
+            "after 100 generations and 2.2 GiB after 300, so about 4 GiB after 1,000 by "
+            f"extrapolation. This run packs {measured:,}; --measured chooses fewer"
+        )
     begin = time.perf_counter()
-    pool = Pool.play(8)
+    pool = Pool.play(config, 8)
     real = [game for generation in pool.games for game in generation]
     print(
         f"{len(real)} different random games of {np.mean([one.plies for one in real]):.0f} plies "
@@ -277,12 +318,15 @@ def main() -> None:
     random = np.random.default_rng(0)
     last = options.completed
     wanted = {10, *range(MILESTONE, last + 1, MILESTONE), *range(last - RECOVERY, last + 1)}
+    wanted.add(measured)
     sizes, games, cells = {}, {}, []
     for completed in sorted(wanted):
-        rows = {agent: sample(pool, agent, completed, random) for agent in CONFIG.variants}
+        rows = {agent: sample(pool, agent, completed, random) for agent in names}
         serials = retained(rows)
         sizes[completed], games[completed] = counted(pool, rows, serials), len(serials)
-        own = len(np.unique(rows["alpha"].historical[0]))
+        if completed == measured:
+            chosen = rows
+        own = len(np.unique(rows[names[0]].historical[0]))
         if completed in (10, last) or not completed % MILESTONE:
             cells.append(
                 [
@@ -290,25 +334,31 @@ def main() -> None:
                     f"{own:,}",
                     f"{len(serials):,}",
                     f"{sizes[completed] / MIB:.1f}",
-                    f"{(FIXED + sizes[completed]) / MIB:.1f}",
+                    f"{(fixed + sizes[completed]) / MIB:.1f}",
                 ]
             )
-    found: dict[str, Any] = {"measured": measure(pool, rows, last, options.repeats)}
-    header = ["C", "historical games of alpha", "games of all", "replay.bin MiB", "snapshot MiB"]
+    found: dict[str, Any] = {"measured": measure(pool, chosen, measured, options.repeats)}
+    header = [
+        "C",
+        f"historical games of {names[0]}",
+        "games of all",
+        "replay.bin MiB",
+        "snapshot MiB",
+    ]
     table("Sizes, counted for a sample of each reservoir", header, cells)
     projections = []
     for completed in sorted({MILESTONE, last}):
         latest = set(range(completed - RECOVERY + 1, completed + 1))
         kept = sorted(latest | set(range(MILESTONE, completed + 1, MILESTONE)))
         # Neighbors of a smaller boundary were not sampled. They are not larger than it.
-        snapshots = sum(FIXED + sizes.get(one, sizes[completed]) for one in kept)
-        rest = completed // HISTORICAL * EXPORTS + completed * REPORT
+        snapshots = sum(fixed + sizes.get(one, sizes[completed]) for one in kept)
+        rest = completed // HISTORICAL * profile.exports + completed * profile.report
         projections.append(
             {
                 "completed": completed,
                 "snapshots": len(kept),
                 "kept": snapshots + rest,
-                "writing": snapshots + rest + FIXED + sizes[completed],
+                "writing": snapshots + rest + fixed + sizes[completed],
             }
         )
     table(
@@ -320,9 +370,9 @@ def main() -> None:
             for one in projections
         ],
     )
-    slots = len(CONFIG.variants) * CONFIG.replay.historical_capacity
-    recent = len(CONFIG.variants) * CONFIG.replay.recent_capacity
-    each = game_bytes_at_most(CONFIG.rules, CONFIG.starts)
+    slots = len(config.variants) * config.replay.historical_capacity
+    recent = len(config.variants) * config.replay.recent_capacity
+    each = game_bytes_at_most(config.rules, config.starts)
     typical = found["measured"]["bytes"] - ROW_BYTES * (slots + recent)
     typical /= found["measured"]["games"]
     limits = [

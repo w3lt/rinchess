@@ -29,11 +29,11 @@ from rinchess_rl.model.validity import Mark, mark_invalid
 from rinchess_rl.population.collect import (
     Clock,
     Collection,
-    CollectionError,
     NetworkActor,
     collect,
     expected_games,
     require_complete,
+    require_schedule,
 )
 from rinchess_rl.population.config import PopulationConfig, to_json
 from rinchess_rl.population.probes import architecture_report, greedy_agreement, state_on_cpu
@@ -48,7 +48,9 @@ from rinchess_rl.population.storage import ExportedAgent
 from rinchess_rl.population.telemetry import (
     UpdateLog,
     describe_decisions,
+    describe_instance,
     describe_play,
+    describe_tournament,
     memory_report,
     synchronizer,
 )
@@ -76,7 +78,7 @@ class _State:
 
 
 class Population:
-    """Four agents, their learners, and their memories. Use it from one thread."""
+    """All agents, their learners, and their memories. Use it from one thread."""
 
     def __init__(
         self,
@@ -311,9 +313,15 @@ class Population:
         with clock.phase("planning"):
             starts, planned = self._plan(generation)
             expected = expected_games(pair_games(starts))
+            require_schedule(
+                self._config, generation, [(name, game.start) for name, game in expected.items()]
+            )
         collection = self._collect(expected, before.updates, clock)
         with clock.phase("verification and commit"):
             require_complete(expected, collection.episodes)
+            require_schedule(
+                self._config, generation, [(one.id, one.start) for one in collection.episodes]
+            )
             episodes = sorted(collection.episodes, key=lambda episode: episode.id)
             new = self._commit(generation, collection)
         play = describe_play(collection, episodes)
@@ -324,7 +332,14 @@ class Population:
         steps, carry = 0, before.carry
         if is_eligible:
             steps, carry = self._config.budget.spend(before.carry, insertions)
-        logs = {name: self._learn(name, steps, clock) for name in order}
+        logs, spent = {}, {}
+        for name in order:
+            earlier = dict(clock.seconds)
+            logs[name] = self._learn(name, steps, clock)
+            spent[name] = {
+                phase: clock.seconds.get(phase, 0.0) - earlier.get(phase, 0.0)
+                for phase in ("replay to ready inputs", "learning")
+            }
         self._require_equal_updates(before.updates + steps)
 
         with clock.phase("probes"):
@@ -339,7 +354,7 @@ class Population:
         is_warning = mateless >= self._config.mateless_limit
         seconds = time.perf_counter() - begin
         budget = self._config.budget
-        document = {
+        document: dict[str, Any] = {
             "run": self._config.run,
             "label": self._config.label,
             "configuration": self._config.digest(),
@@ -388,6 +403,12 @@ class Population:
             / sum(clock.seconds[name] for name in ("inference", "sampling", "environment")),
             "memory": memory_report(self.device),
         }
+        layout = self._config.tournament
+        if layout is not None:  # Reports of four agents stay as they always were.
+            document["tournament"] = describe_tournament(self._config, layout, generation, starts)
+            for name, agent in document["agents"].items():
+                agent |= describe_instance(name, layout, generation, starts, episodes)
+                agent["seconds"] = {"inference": collection.seconds[name], **spent[name]}
         report = GenerationReport(
             generation, is_eligible, insertions, steps, carry, to_json(document)
         )
@@ -403,26 +424,19 @@ class Population:
         )
 
     def _plan(self, generation: int) -> tuple[list[PlannedStart], Any]:
-        """Plan all pairs from the same view, and check that nothing is missing."""
+        """Plan all pairs from the same view."""
         view = self._memory.freeze(generation)
         try:
             starts = [
                 start
-                for pair in self._memory.pairs
-                for start in self._planner.plan(pair, generation, view)
+                for pair in self._config.pairs
+                for start in self._planner.plan(
+                    pair, generation, view, quotas=self._config.quotas(pair, generation)
+                )
             ]
             planned = describe_starts(starts, view)
         finally:
             view.release()
-        quotas = {source: count for source, count in self._config.starts.quotas.items() if count}
-        for pair in self._memory.pairs:
-            own = [start for start in starts if start.pair == pair]
-            if (
-                Counter(start.requested for start in own) != quotas
-                or [start.ordinal for start in own] != list(range(len(own)))
-                or any(start.generation != generation for start in own)
-            ):
-                raise CollectionError(f"the plan for {pair} does not have the starts {quotas}")
         return starts, planned
 
     def _collect(
@@ -520,8 +534,20 @@ class Population:
             "architecture": {
                 name: architecture_report(agent, base) for name, agent in self._agents.items()
             },
-            "greedy": greedy_agreement(self._agents, ("alpha", "delta")),
+            "greedy": self._compare_choices(),
         }
+
+    def _compare_choices(self) -> dict[str, Any]:
+        """Compare agents that began with equal networks but have different schedules."""
+        layout = self._config.tournament
+        if layout is None:
+            return greedy_agreement(self._agents, ("alpha", "delta"))
+        places = {(one.family, one.replica): name for name, one in layout.roster.items()}
+        pairs = [
+            (places["alpha", replica], places["delta", replica])
+            for replica in sorted({one.replica for one in layout.roster.values()})
+        ]
+        return {"+".join(pair): greedy_agreement(self._agents, pair) for pair in pairs}
 
 
 def _appearances(expected: Mapping[GameId, PlannedGame], name: str) -> dict[str, int]:

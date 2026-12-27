@@ -4,7 +4,7 @@ This document defines what survives the end of a process, how it is written, and
 with it. [POPULATION.md](POPULATION.md) defines the training that is stored here, which does not
 change by being stored.
 
-This is phase IV-C.4. There are no evaluation matches: only the place where they will be recorded
+This is phase IV-C.4, with the eight instances of IV-C.4.1. There are no evaluation matches: only the place where they will be recorded
 exists. **No run was trained for longer than a test.**
 
 | Module | Responsibility |
@@ -21,23 +21,23 @@ exists. **No run was trained for longer than a test.**
 from pathlib import Path
 
 from rinchess_rl.checkpoint import ManagedRun, fork, verify
-from rinchess_rl.population import smoke_config
+from rinchess_rl.population import smoke8_config
 
 place = Path("results/runs/first")
-with ManagedRun.create(place, smoke_config(seed=0)) as run:
+with ManagedRun.create(place, smoke8_config(seed=0)) as run:
     run.run_generation()  # Returns after the generation is on the disk.
 with ManagedRun.resume(place) as run:  # Also in another process.
     assert run.completed == 1
     run.run_generation()
-fork(place, Path("results/runs/warm"), "warm", "less noise", schedules={"delta": "free"})
+fork(place, Path("results/runs/warm"), "warm", "less noise", schedules={"delta1": "free"})
 assert verify(place).commits == 3
 ```
 
 ## What is guaranteed
 
 **A new process goes on from the last published boundary.** A boundary lies between two
-generations. If a process ends in the middle of the updates of `gamma`, the whole generation is
-lost, with the updates of `alpha` and `beta`, its games, its draws, and its carry, and it is played
+generations. If a process ends in the middle of the updates of the last agent, the whole generation is
+lost, with the updates of all others, its games, its draws, and its carry, and it is played
 again.
 
 - **On every device**, all stored numbers come back exactly: networks, moments, steps, memories in
@@ -65,16 +65,19 @@ boundary has C = 0, and its last generation is `None`. It is published before an
 
 ```sh
 uv run --locked python examples/checkpoint_run.py create results/runs/first \
-    --config pilot --device mps --generations 5 --minutes 120
+    --config pilot8 --device mps --generations 5 --minutes 240
 uv run --locked python examples/checkpoint_run.py resume results/runs/first \
-    --device mps --generations 5 --minutes 120
+    --device mps --generations 5 --minutes 240
 uv run --locked python examples/checkpoint_run.py inspect results/runs/first
 uv run --locked python examples/checkpoint_run.py verify results/runs/first
 uv run --locked python examples/checkpoint_run.py recover results/runs/first results/runs/second \
     --snapshot s00000004-0123456789ab --reason "the last one is damaged"
 uv run --locked python examples/checkpoint_run.py fork results/runs/first results/runs/warm \
-    --run warm --reason "less noise for delta" --schedule delta=free
+    --run warm --reason "less noise for delta1" --schedule delta1=free
 ```
+
+`--config pilot8` creates a run of eight instances and `--config pilot` one of four agents. All other
+commands read from the directory which one it is.
 
 `--generations` counts **additional** completed generations. With 0, the run is only opened. The
 time of `--minutes` includes writing. It is only looked at between two generations, so a generation
@@ -90,8 +93,8 @@ run.json              what the run is: names, configuration, and receipt. Writte
 HEAD                  the name and the hash of the commit that is valid
 commits/<id>.json     one published step, with the hash of the one before it. Kept forever
 events/<id>.json      its report, result, or reason. Kept forever
-snapshots/<id>/       a complete state: a manifest and 14 files
-exports/<id>/         four agents for inference, and set.json. Kept forever
+snapshots/<id>/       a complete state: a manifest and 22 files, or 14 for four agents
+exports/<id>/         all agents for inference, and set.json. Kept forever
 staging/              what is not finished
 generations.jsonl     a copy of all reports for people
 ```
@@ -107,6 +110,12 @@ checksums. So all parts are also compared with each other: the budget must fit t
 carry, serial numbers the generations, streams the number of draws and discards, slots the counters,
 and the report the state. All retained games are played again. A state that passes can still be a
 forgery by somebody who knows all of this.
+
+**Versions.** `run.json`, the manifests of snapshots, and `set.json` have version 1 for four agents and 2 for
+eight instances, whose configuration has a `tournament`. Runs of four agents are written exactly as
+before, so earlier programs can go on from them and this one from theirs. An earlier program refuses a run
+of eight with `version is 2, and this version only reads 1`. The file of a single exported agent is
+the same for both.
 
 ### Publication
 
@@ -223,9 +232,13 @@ need its parent afterwards.
   generations. Reports of the parent are not copied as work of the child.
 - A child without changes does exactly the same as its parent, apart from names.
 - `--schedule AGENT=VARIANT` gives an agent the exploration of another variant for all future games.
-  Only variants with the same network are possible, so `delta=free` and `alpha=exploratory`. The
+  Only variants with the same network are possible, so `delta=free` and `alpha=exploratory` for four agents. The
   schedule goes on at the same number of updates. Exports contain the new variant.
-- Everything else is refused: other networks, rules, agents, capacities, budgets, and seeds.
+- For eight instances it is `delta1=free` or `alpha2=exploratory`. Siblings keep their schedules, and the
+  family, the pairs, and the quotas do not change. A child of a parent with an odd C goes on with the
+  quotas of an odd generation.
+- Everything else is refused: other networks, rules, agents, capacities, budgets, and seeds. So four
+  agents never become eight, or the other way round. Expansion needs a new run.
 - With epsilon = 1, all choices are uniform, so another temperature changes nothing yet.
 
 A smoke run stays a smoke run.
@@ -233,25 +246,45 @@ A smoke run stays a smoke run.
 ## Checks
 
 ```sh
-uv run --locked python examples/checkpoint_check.py --cpu
-uv run --locked python benchmarks/checkpoint_bench.py --quick --device cpu
-uv run --locked python benchmarks/checkpoint_sparse.py     # the memory of a long run, on the CPU
+uv run --locked python examples/checkpoint_check.py --cpu --profile smoke8
+uv run --locked python benchmarks/checkpoint_bench.py --quick --device cpu --profile smoke8
 ```
+
+Without `--profile`, these check and measure four agents as before.
 
 On a physical Mac with Apple silicon:
 
 ```sh
-uv run --locked python examples/population_check.py --require mps
-uv run --locked python examples/checkpoint_check.py --require mps --json checkpoint-check.json
-uv run --locked python benchmarks/checkpoint_bench.py --quick --device mps --json checkpoint-bench.json
+uv run --locked python examples/population_check.py --require mps --profile smoke8 --json population8.json
+uv run --locked python examples/checkpoint_check.py --require mps --profile smoke8 --json checkpoint8.json
+uv run --locked python benchmarks/population_bench.py --quick --device mps --profile pilot8 --json bench8.json
+uv run --locked python benchmarks/checkpoint_bench.py --quick --device mps --profile smoke8 --json storage8.json
 ```
 
 The check compares stored numbers exactly. Then both learners, restored and never stored, get the
 same batch. Values and gradients are compared with the tolerances of `learner_check.py`, next to how
 much the device differs from itself. The steps of the optimizer are compared for equal gradients.
 
-Measured on a virtual Mac with an M4 Pro, four cores, and 6 GB, on the CPU, with ten repeats. These
-are no numbers of a physical Mac.
+Measured on a virtual Mac with an M4 Pro, four cores, and 6 GB, on the CPU, in one process each and with
+five repeats. These are no numbers of a physical Mac.
+
+| After 2 updates, median and p95 in ms | `smoke8` | `smoke` |
+|---|---:|---:|
+| capture | 165, 241 | 81, 86 |
+| pack | 73, 86 | 36, 39 |
+| write, hash, and synchronize | 585, 740 | 283, 338 |
+| read back and hash | 37, 39 | 18, 18 |
+| decode and compare | 303, 353 | 139, 141 |
+| **publish**, with the three rows above and the store | 1,005, 1,188 | 504, 556 |
+| read and check a snapshot | 139, 141 | 67, 68 |
+| build, play the games again, and copy | 803, 868 | 356, 407 |
+| **resume**, until the next generation can begin | 952, 1,038 | 486, 503 |
+| one snapshot | 87.8 MiB | 43.9 MiB |
+| one set of exports | 22.6 MiB | 11.3 MiB |
+| up to four snapshots while one is written | 351 MiB | 176 MiB |
+| peak of the process, with the measurement | 1,244 MiB | 774 MiB |
+
+An earlier measurement of four agents, with ten repeats:
 
 | Smoke population after 2 updates | median ms | p95 ms |
 |---|---:|---:|
@@ -273,6 +306,8 @@ with random games: 2,398 games in 1,000,000 slots are 13.0 MiB, packed in 6 ms a
 rules in 0.15 s (three repeats).
 
 ### Disk for a long run
+
+First four agents, and [below](#disk-for-eight-instances) eight.
 
 The memory above was full after about ten generations, so 417 rows shared a game. **It does not show
 what a long run needs.** The reservoir spreads the same 200,000 historical rows over more and more
@@ -305,6 +340,40 @@ two are calculated.
 If the history stayed as it is after ten generations, these would be 290 MiB and 1.8 GiB. Trained
 agents can play shorter or longer games. After C = 1,000, each 100 generations add a milestone and
 ten sets of exports, about 380 to 500 MiB.
+
+### Disk for eight instances
+
+```sh
+uv run --locked python benchmarks/checkpoint_sparse.py --profile pilot8 --measured 100
+```
+
+This plays 4,480 real random games of 277 plies with the pairs and quotas of eight generations and
+repeats them in the same way. It took 15 s and 1.2 GiB of memory; with `--measured 300`, it took 2.2 GiB.
+**Without `--measured`, it packs C = 1,000, which needs about 4 GiB by extrapolation** and was not done.
+
+| C | different games | `replay.bin` | snapshot | |
+|---:|---:|---:|---:|---|
+| 10 | 5,599 | 27 MiB | 115 MiB | counted |
+| 100 | 54,018 | 100 MiB | 188 MiB | packed, read, and restored |
+| 300 | 142,454 | 243 MiB | 331 MiB | packed, read, and restored |
+| 1,000 | 275,669 | 478 MiB | 566 MiB | counted |
+| no limit, a game for each historical row | 400,000 | 619 MiB | 707 MiB | calculated |
+| the same with the longest possible games | 400,000 | 1,261 MiB | 1,349 MiB | calculated |
+
+At C = 300, packing took 0.3 s, reading 0.8 s, and checking all rows and playing all games again 5.4 s
+(three repeats, median), without any network.
+
+**A projection** and no measurement, with games like these, no pins, and 330 kB for the report of a
+generation. That is a little more than the 312 kB which one with short games left, with its copy:
+
+| C | kept | while writing |
+|---:|---:|---:|
+| 100 | 821 MiB | 1,009 MiB |
+| 1,000 | 7.7 GiB | 8.3 GiB |
+
+This is a little more than twice as much as for four agents: twice as many memories, and 560 games in
+a generation instead of 240, so fewer rows of a memory share a game. `checkpoint_run.py` estimates 437 MiB for five generations of `pilot8` at most, 1.4 GiB for 100, and
+18.5 GiB for 1,000.
 
 ## Limits
 

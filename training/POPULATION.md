@@ -1,17 +1,23 @@
-# The fixed population in `rinchess_rl.population`
+# The population in `rinchess_rl.population`
 
-This document defines how four different agents learn from games against each other: what
-distinguishes them, how they choose, the order of a generation, how many updates it pays for, and
+This document defines how several agents learn from games against each other: what
+distinguishes them, who plays whom, how they choose, the order of a generation, how many updates it pays for, and
 what happens if something fails. The networks are defined in [ARCHITECTURE.md](ARCHITECTURE.md),
 the update in [LEARNING.md](LEARNING.md), games and memories in [REPLAY.md](REPLAY.md).
 
-This is phase IV-C.3. There are no evaluation matches and no evolution. How a run survives the end
+There are two experiments. `pilot8` has [eight instances](#the-eight-instances), two of each of four
+families, and is the one to use for new runs. `pilot` has [four agents](#the-four-agents) and stays as
+it was, so that its runs can go on. What is said about "every agent" holds for both. Neither can be
+turned into the other: a run of eight begins with new networks.
+
+This is phase IV-C.4.1. There are no evaluation matches and no evolution. How a run survives the end
 of its process is defined in [CHECKPOINTS.md](CHECKPOINTS.md). **Nothing here was trained for longer than a test.** Loss, entropy, and the
 other numbers of a report say nothing about playing strength, style, or progress.
 
 | Module | Responsibility |
 |---|---|
-| `variants` | the four agents, their schedules, and the control without differences |
+| `variants` | the four variants, their schedules, and the control without differences |
+| `tournament` | the eight instances, and which starts each pair gets in which generation |
 | `policy` | schedules, probabilities, and the rule that turns a random number into an action |
 | `collect` | playing planned games with frozen agents, and comparing them with the plan |
 | `budget` | from insertions to updates, in integers |
@@ -22,19 +28,81 @@ other numbers of a report say nothing about playing strength, style, or progress
 | `probes`, `telemetry` | diagnostics on fixed positions, and summaries |
 
 ```python
-from rinchess_rl.population import Population, smoke_config
+from rinchess_rl.population import Population, smoke8_config
 
-population = Population(smoke_config(seed=0), "cpu")
-for _ in range(3):
+population = Population(smoke8_config(seed=0), "cpu")
+for _ in range(4):
     report = population.run_generation()
     print(report.generation, report.insertions, report.steps, report.carry)
-assert population.boundary.updates == 2
+assert population.boundary.updates == 4
 ```
 
-`smoke_config` is a test of all parts with games of four plies. `PopulationConfig(run=..., seed=...)`
-is the pilot. Networks of a smoke test must not be used for anything else.
+| Configuration | Agents | Games in a generation | For |
+|---|---:|---:|---|
+| `pilot8_config(seed=...)` | 8 | 560 | new experiments |
+| `smoke8_config()` | 8 | 56 of four plies | a test of all parts |
+| `PopulationConfig(run=..., seed=...)` | 4 | 240 | runs of the earlier pilot |
+| `smoke_config()` | 4 | 12 of four plies | a test of all parts |
+
+Networks of a smoke test must not be used for anything else.
+
+## The eight instances
+
+| Family | Instances | Variant at the beginning |
+|---|---|---|
+| alpha | `alpha1`, `alpha2` | `free` |
+| beta | `beta1`, `beta2` | `relational` |
+| gamma | `gamma1`, `gamma2` | `spatial` |
+| delta | `delta1`, `delta2` | `exploratory` |
+
+[The variants](#the-four-agents) are those of the four agents, and so are the rules, the networks, the
+warm-up, the ratio, and the capacities. Every instance has its own networks, target, optimizer, memory,
+and random numbers, which belong to its ID. Siblings share nothing but the definition of their
+variant, and they play each other like any other pair.
+
+The family and the replica of an instance are permanent. They are stored in the configuration with a
+version, and nothing is read from the text of an ID. The variant can change in a
+[fork](CHECKPOINTS.md#forks), or be `free` for all (`EIGHT_FREE`). That never changes who plays whom, or how.
+
+### All pairs, and two quotas
+
+Each of the 28 pairs plays in each generation: 4 of siblings and 24 of different families. A pair gets 10
+starts and plays each twice, with exchanged colors and the same history. So an instance plays 20 games
+against each of 7 opponents, 70 with White and 70 with Black. Ten starts cannot have the
+shares 40, 25, 15, 10, and 10%, so there are two quotas that take turns:
+
+| Requested | A | B | Starts of all pairs | Games | Games in generation 0 |
+|---|---:|---:|---:|---:|---:|
+| `standard` | 4 | 4 | 112 | 224 | 336 |
+| `random` | 3 | 2 | 70 | 140 | 140 |
+| `capture-biased` | 1 | 2 | 42 | 84 | 84 |
+| `alternative` | 1 | 1 | 28 | 56 | 0, no parents yet |
+| `reverse` | 1 | 1 | 28 | 56 | 0, no mates yet |
+
+In even generations, these pairs have A, and all others B. In odd ones it is the other way round:
+
+- two instances of different families with the same replica, such as `alpha1` and `beta1`,
+- the siblings of alpha and those of gamma.
+
+So 14 pairs have A and 14 have B, and of the four pairs between any two families two each. An
+instance has seven pairs, so it cannot have equally many: its starts are 28, 18, 10, 7, 7 with
+four A, and 28, 17, 11, 7, 7 with three. After two generations every instance and every pair has the exact
+shares. The number of the generation is that of the run, which a resumption, a recovery, and a fork keep.
+
+`PopulationConfig.quotas(pair, generation)` is the only place that decides this. The
+configuration stores both quotas with a version, and `starts.quotas` is their sum. What was requested
+is compared with it three times: for the plan, for the played games before any memory changes, and for all
+retained games of a state, each by its own generation. Exchanged quotas of two pairs are found, although
+all sums are right.
+
+Parents belong to exactly one pair, also among siblings: `alpha1` against `beta1` never uses a game of
+`alpha2`. With 20 games for each pair instead of 40, a pair has fewer of them. Before it has any that
+fit, its tickets become standard starts more often than those of four agents.
 
 ## The four agents
+
+These are the agents of `pilot`, and their variants are also those of the four families of `pilot8`.
+Below, `alpha` also stands for `alpha1` and `alpha2`, and so on.
 
 | ID | Variant | Only difference from `free` |
 |---|---|---|
@@ -130,19 +198,23 @@ largest one. Reports therefore contain the entropy as a share of the uniform one
 
 1. **Check** that the last generation was completed, that no configuration, memory, or learner was
    changed since, that all learners have the same number of updates, and that no tensors are shared.
-2. **Plan** 20 starts for each of the six pairs from one frozen view: 240 games, 120 for each agent, 60 of
-   them with White.
-3. **Copy** the four online networks. Hashes of all parameters are compared with the learners
+2. **Plan** the starts of all pairs from one frozen view, and compare them with the configuration. Four
+   agents have six pairs with 20 starts: 240 games, 120 for each agent, 60 of them with White. Eight
+   instances have 28 pairs with 10 starts: 560 games, 140 for each, 70 with White.
+3. **Copy** all online networks. Hashes of all parameters are compared with the learners
    before and after the games, so nothing can learn while it plays.
 4. **Play.** Who chooses follows from the colors of the game and the side to move, not from the
    number of plies, because a start can end with Black to move. Positions of an agent are evaluated
-   together, at most 128 at once.
+   together, at most 128 at once. There are 240 slots, and a slot gets the next game as soon as one ends,
+   so 560 games are still one generation of frozen agents.
 5. **Compare** the games with the plan: each planned game exactly once, with the complete start and
-   not only the name. A memory accepts parts of a generation, so only this step can notice that a pair of
-   games is missing.
+   not only the name, and with the configuration: every pair, start, and leg. A memory accepts parts of a
+   generation, so only this step can notice that a pair of games is missing.
 6. **Commit** all games at once. P plies are 2P insertions.
 7. **Learn.** One agent after the other draws batches from its own memory. Their order changes nothing.
 8. **Publish** the number of the generation, the carry, and the report with one assignment.
+
+For four agents:
 
 | Requested | Starts for each pair | Games | Games in generation 0 |
 |---|---:|---:|---:|
@@ -164,12 +236,16 @@ in which that is true pays for its own insertions only, and earlier ones are nev
 `S` new insertions of all agents, a replay ratio `p/q`, and batches of `B` rows,
 
 ```text
-steps, carry = divmod(carry + p · S, 4 · q · B)
+steps, carry = divmod(carry + p · S, N · q · B)
 ```
 
-and every learner performs exactly `steps` updates. The carry is an integer in units of `1/(4q)` rows
-for each learner, so nothing is lost. For 48,000 insertions, a ratio of 1, and B = 64 that is 187
-updates and 32 rows left over, and 188 updates in the next equal generation. Agents have different
+and each of the `N` learners performs exactly `steps` updates. The carry is an integer in units of
+`1/(N·q)` rows for each learner, so nothing is lost. For four agents, 48,000 insertions, a ratio of 1, and
+B = 64 that is 187 updates and 32 rows left over, and 188 updates in the next equal generation. For eight
+and 308,000 insertions it is 601 updates and 36 rows, and then 602 and 8.
+
+Eight instances insert at most 448,000 rows in a generation, 56,000 each, so none of them learns before the
+second one. Agents have different
 numbers of insertions, so their own ratios differ; reports contain them.
 
 ## Failures
@@ -196,24 +272,36 @@ right after the publication finds a completed generation and breaks nothing.
 | `starts`, `games` | requested and realized sources, reasons of fallbacks, games of each pair, lengths, endings, cutoffs apart from draws, the shortest mate of the generation, that of the first generation with any, sizes of evaluated batches, padding |
 | `agents` | epsilon, T, entropy, legal values, mean value by color, insertions, tiers, sources and reuse of samples, loss, targets, clamped targets, gradient norm, clipping, learning rate |
 | `budget` | eligibility, insertions, carry with its unit, updates, samples |
-| `probes` | with the weights of each agent on eight fixed positions: sizes of the influence by number of pieces with and without the divisor, and support and entropy of the inspection; best actions of `alpha` and `delta` |
+| `probes` | with the weights of each agent on eight fixed positions: sizes of the influence by number of pieces with and without the divisor, and support and entropy of the inspection; best actions of `alpha` and `delta`, or of `alpha1` and `delta1` and of `alpha2` and `delta2` |
 | `seconds`, `memory` | time of each phase with a synchronized device, resident memory of the process, and apart from it that of the device |
+
+Reports of eight instances have more. `tournament` says for each pair whether it had A or B, and what was
+requested, realized, and replaced. Each agent has its `family`, `replica`, and `template`, which is the
+variant at the beginning, next to its present `variant`; its games and plies against each of the seven
+`opponents`; `pairs_by_quotas`; its own `starts`, each counted once for its two games; and the `seconds` of
+its evaluations and updates.
 
 After three generations without a mate there is a warning. It changes nothing.
 
-**What a single run cannot show:** each variant has one initialization, so its effect cannot be
-separated from that of the seed. And the agents play each other, so the exploration of `delta` also changes
-what the other three learn from. Only several seeds and the control can say more.
+**What a single run cannot show:** each variant of the four agents has one initialization, so its effect
+cannot be separated from that of the seed. Two siblings are no independent repetitions either: they play
+each other and the same opponents, so what one learns changes the games of the other. And the agents play each other, so the exploration of `delta` also changes
+what all others learn from. Only several seeds and the control can say more.
 
 ## Checks
 
 ```sh
-uv run --locked python examples/population_check.py --cpu           # nothing but the CPU
-uv run --locked python examples/population_check.py                 # all devices
-uv run --locked python examples/population_check.py --require mps   # fails without MPS
+uv run --locked python examples/population_check.py --cpu --profile smoke8           # only the CPU
+uv run --locked python examples/population_check.py --profile smoke8                 # all devices
+uv run --locked python examples/population_check.py --require mps --profile smoke8   # fails without MPS
+uv run --locked python tests/legacy_compat.py /tmp/rinchess-old/training             # see the file
 ```
 
-Three generations of twelve games with four plies, B = 8, a warm-up of 40 rows, and a ratio of 1/3: 24
+With `smoke8`, there are four generations of 56 games with four plies, B = 8, a warm-up of 80 rows, and a
+ratio of 1/5: 56 insertions for each instance in each generation, and 0, 1, 1, and 2 updates with a
+carry of 0, 128, 256, and 64 units of 1/40 rows.
+
+Without `--profile`, the program checks four agents as before: three generations of twelve games with four plies, B = 8, a warm-up of 40 rows, and a ratio of 1/3: 24
 insertions for each agent in each generation, and 0, 1, and 1 updates. On other devices, values,
 gradients, and updates of all three architectures are compared with the CPU, steps of the optimizer
 separately for equal gradients, and sparse weights with FP64, also at the edge of the support.
@@ -226,13 +314,43 @@ largest difference of 5e-7. **On a physical Mac this has not been run yet, and C
 ## Costs
 
 ```sh
-uv run --locked python benchmarks/population_bench.py --quick --device cpu    # under a minute
-uv run --locked python benchmarks/population_bench.py --full --device cpu     # also one pilot generation
+uv run --locked python benchmarks/population_bench.py --quick --device cpu --profile pilot8
+uv run --locked python benchmarks/population_bench.py --full --device cpu --profile pilot8
 ```
+
+`--quick` takes a few minutes and never plays a generation of a pilot. `--full` also plays the first one,
+which takes much longer. Without `--profile`, four agents are measured.
 
 **Conditions**: virtual Mac with 4 cores of an M4 Pro and 6 GB, PyTorch 2.16.0, 4 threads, FP32, new networks,
 devices synchronized, medians of at least 5 repetitions. The times on `mps` are those of a GPU that computes
 the bias wrongly. They are no substitute for a physical M5.
+
+### Eight instances
+
+Measured with `--quick --device cpu --profile pilot8`. The networks are those of the four agents.
+
+| Update of one learner, 64 rows | median ms | p95 ms |
+|---|---:|---:|
+| `free`, which is also `exploratory` | 459 | 466 |
+| `relational` | 450 | 456 |
+| `spatial` | 522 | 524 |
+
+| Reduced generation | Games | Plies | Rows of one evaluation | Plies per second of collection |
+|---|---:|---:|---:|---:|
+| small: 40 plies at most, 4 updates of each | 56 | 2,240 | 7.0 | 290 |
+| schedule: all games, cut off after 12 plies, no updates | 560 | 6,719 | 29.5, sometimes 64 or more | 486 |
+
+The process needed 1,013 MiB at most, and 978 MiB with the same measurement of four agents. **None of this
+is a generation of the pilot, which was not played.** With 240 slots, eight agents share the rows that
+four shared, so about 30 of them are evaluated together and not 60, and each row costs more. More slots
+could change that and were not tried.
+
+*By arithmetic and not measured:* games as long as the random ones above, 306 plies, would be 171,000 plies
+and 343,000 insertions. They pay for 669 updates of each instance, 5,350 in all. With 243 ms for one, that is
+about 22 minutes for each generation, besides the games. The 100,000 insertions of the warm-up would be
+reached in the third generation.
+
+### Four agents
 
 | ms | CPU | `mps` |
 |---|---:|---:|
@@ -259,9 +377,14 @@ where exploration stops changing, are more than 40 generations.
 **This was not started as a part of this phase.** A finite run needs a number of generations and a time:
 
 ```sh
-uv run --locked python examples/population_run.py --config pilot --device mps --seed 0 \
-    --generations 5 --minutes 90 --export --output results/population/pilot-0
+uv run --locked python examples/checkpoint_run.py create results/runs/pilot8-0 --config pilot8 \
+    --device mps --seed 0 --generations 5 --minutes 240
+uv run --locked python examples/checkpoint_run.py resume results/runs/pilot8-0 \
+    --device mps --generations 5 --minutes 240
 ```
+
+`population_run.py` does the same without checkpoints, with `--export --output DIRECTORY`, and `--config
+pilot` is the experiment with four agents.
 
 The time is only looked at between two generations, and another one begins if one as long as the last
 would still fit. So a generation is never cut off, but the first one that learns takes much longer than
@@ -272,6 +395,7 @@ would track.
 ## Limits
 
 - Physical Macs and CUDA are untested, see above.
+- There is one roster and one rule for the quotas. Another one needs another version.
 - `population_run.py` writes nothing that can be resumed; `checkpoint_run.py` does. There is no
   evaluation of strength.
 - During warm-up, networks are evaluated although every choice is uniform. That is intended, so

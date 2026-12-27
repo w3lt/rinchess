@@ -7,7 +7,7 @@ Black to move, so the number of new plies does not tell. The agents themselves n
 
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -21,15 +21,17 @@ from rinchess_rl._native import NO_ACTION
 from rinchess_rl.env import CONTEXT_FIELDS, Observation
 from rinchess_rl.learning.agent import Agent
 from rinchess_rl.learning.transitions import take_rows
+from rinchess_rl.population.config import PopulationConfig
 from rinchess_rl.population.policy import (
     SAMPLER_VERSION,
     Exploration,
     action_probabilities,
     choose,
 )
-from rinchess_rl.replay.episodes import Episode, PlannedGame
+from rinchess_rl.replay.episodes import Episode, PlannedGame, PlannedStart
 from rinchess_rl.replay.identity import GameId, GameRules, stream
 from rinchess_rl.replay.recorder import Recorder
+from rinchess_rl.replay.starts import requested_sources
 
 _SIDE = CONTEXT_FIELDS.index("side_to_move")
 
@@ -138,6 +140,8 @@ class Collection:
     padded_actions: int
     """Places for actions in evaluated batches that no row needed."""
     environment_steps: int
+    seconds: Counter[str] = field(default_factory=Counter)
+    """How long the evaluations of each agent took."""
 
 
 def collect(
@@ -177,9 +181,11 @@ def collect(
         actions = np.full(slots, NO_ACTION)
         for agent, rows in acting_slots(playing, observation).items():
             for part in np.split(rows, range(inference_batch, len(rows), inference_batch)):
+                begin = clock.seconds.get("inference", 0.0)
                 with clock.phase("inference"):
                     seen = take_rows(observation, part)
                     q = actors[agent].values(seen)
+                found.seconds[agent] += clock.seconds["inference"] - begin  # type: ignore[assignment]
                 with clock.phase("sampling"):
                     chances = action_probabilities(
                         q, seen.legal_mask, [explorations[agent]] * len(part)
@@ -222,6 +228,40 @@ def expected_games(games: Sequence[PlannedGame]) -> dict[GameId, PlannedGame]:
             raise CollectionError(f"{game.id} was planned twice")
         found[game.id] = game
     return found
+
+
+def require_schedule(
+    config: PopulationConfig, generation: int, games: Iterable[tuple[GameId, PlannedStart]]
+) -> None:
+    """Raise ``CollectionError`` unless these are all games that a generation needs.
+
+    What is needed follows from the configuration only and not from the games or a plan: every
+    pair, every ordinal, both legs with the same start, and what is requested for each ordinal.
+    So quotas of two pairs that were exchanged are found, although all sums are right. The legs
+    also decide the colors, so every agent has White as often as Black against every other one.
+    """
+    found: dict[GameId, PlannedStart] = {}
+    for name, start in games:
+        if name in found:
+            raise CollectionError(f"{name} occurs twice")
+        found[name] = start
+    pairs, ordinals = config.pairs, range(config.starts_per_pair)
+    for pair in pairs:
+        quotas = config.quotas(pair, generation)
+        legs = [
+            [found.pop(GameId(config.run, generation, pair, n, leg), None) for n in ordinals]
+            for leg in (0, 1)
+        ]
+        requested = tuple(start and start.requested for start in legs[0])
+        if requested != requested_sources(config.seed, pair, generation, quotas):
+            raise CollectionError(
+                f"the plan for {pair} in generation {generation} does not have the starts {quotas}"
+            )
+        if legs[0] != legs[1]:
+            raise CollectionError(f"{pair} does not play both games of every start")
+    if found:
+        names = [str(name) for name in sorted(found)[:4]]
+        raise CollectionError(f"games do not belong to generation {generation}: {names}")
 
 
 def require_complete(expected: Mapping[GameId, PlannedGame], episodes: Sequence[Episode]) -> None:

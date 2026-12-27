@@ -343,7 +343,8 @@ def test_every_choice_is_a_part_of_the_identity() -> None:
         "replay_ratio": Fraction(2), "slots": 1,
         "inference_batch": 1, "mateless_limit": 1,
     }  # fmt: skip
-    assert set(changes) == {one.name for one in fields(PopulationConfig)}
+    # A tournament also needs other agents, and has tests of its own.
+    assert {*changes, "tournament"} == {one.name for one in fields(PopulationConfig)}
     names = {replace(usual, **{key: value}).identity() for key, value in changes.items()}  # type: ignore[arg-type]
     assert len(names | {usual.identity()}) == len(changes) + 1
 

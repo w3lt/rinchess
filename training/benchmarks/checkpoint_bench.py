@@ -3,7 +3,8 @@
 ``--quick`` uses temporary directories and ends within about two minutes: the smoke population
 after real updates is published and restored several times. ``--replay`` also packs and restores
 the replay memory of the pilot after it was filled with random games, which takes minutes of
-playing first, or a smaller one with ``--replay small``.
+playing first, or a smaller one with ``--replay small``. ``--profile smoke8`` measures eight
+instances instead of four agents.
 
 "Write" contains the synchronization of each file with the drive. Reading back comes from the
 cache of the system, so it says nothing about the drive. Every device is synchronized before a
@@ -35,7 +36,13 @@ from rinchess_rl.checkpoint.retention import HISTORICAL, MILESTONE, RECOVERY
 from rinchess_rl.checkpoint.session import checked_draft
 from rinchess_rl.checkpoint.snapshot import Snapshot, component_bytes, draft_snapshot, read_snapshot
 from rinchess_rl.checkpoint.store import RunStore, new_id
-from rinchess_rl.population import Population, PopulationConfig, manifest, smoke_config
+from rinchess_rl.population import (
+    Population,
+    PopulationConfig,
+    manifest,
+    smoke8_config,
+    smoke_config,
+)
 from rinchess_rl.replay import ReplayMemory
 from rinchess_rl.replay.state import MemoryState
 from rinchess_rl.replay.storage import pack, unpack
@@ -48,6 +55,9 @@ from model_check import ignores_bias
 MIB = 2**20
 REPORT_BYTES = 70_000
 """A report of the pilot with its probes, and its commit. It was measured in phase IV-C.3."""
+REPORT_BYTES_8 = 330_000
+"""The same for eight instances, with the copy of the report in ``generations.jsonl``."""
+PROFILES = {"smoke": smoke_config, "smoke8": smoke8_config}
 
 
 class Times:
@@ -100,10 +110,12 @@ PHASES = {
 """The steps of ``RunStore`` at which a part ends."""
 
 
-def smoke(device: torch.device, repeats: int, place: Path) -> dict[str, Any]:
+def smoke(
+    device: torch.device, repeats: int, place: Path, config: PopulationConfig
+) -> dict[str, Any]:
     """Publish and restore a small population after real updates."""
     times, sizes, highest = Times(), {}, 0
-    with ManagedRun.create(place / "run", smoke_config(), device) as run:
+    with ManagedRun.create(place / "run", config, device) as run:
         for _ in range(3):
             times.time("a whole generation with its publication", run.run_generation)
         population = run.population
@@ -173,13 +185,15 @@ def smoke(device: torch.device, repeats: int, place: Path) -> dict[str, Any]:
             "resume: until the next generation can begin",
             reopen,
         )
-    rows = times.show(f"The smoke population on {device}")
+    rows = times.show(f"The {config.label} population on {device}")
     show_sizes(sizes)
     whole = sum(sizes.values())
+    counts["report_bytes"] = len(population.boundary.report.document)  # type: ignore[union-attr]
     print(
         f"\n{counts['games']} games in {counts['slots']} slots, {counts['updates']} updates\n"
         f"one snapshot {whole / MIB:.2f} MiB, one set of exports {export / MIB:.2f} MiB, most in "
-        f"the directory at once {highest / MIB:.2f} MiB ({RECOVERY} old ones and a new one)"
+        f"the directory at once {highest / MIB:.2f} MiB ({RECOVERY} old ones and a new one), "
+        f"one report {counts['report_bytes']:,} bytes"
     )
     return {
         "times": rows,
@@ -245,18 +259,21 @@ def replay(kind: str, repeats: int) -> dict[str, Any]:
     return found
 
 
-def estimate(found: dict[str, Any], memory: dict[str, Any] | None) -> list[dict[str, Any]]:
+def estimate(
+    found: dict[str, Any], memory: dict[str, Any] | None, agents: int = 4
+) -> list[dict[str, Any]]:
     """Print how much a run of the pilot keeps. Its networks are as large as those here.
 
     The size of a full memory is that after a few generations, when many rows share a game. Later
     ones are several times as large, see ``checkpoint_sparse.py``.
     """
     parts = found["bytes"]
-    slots = 4 * (PILOT.recent_capacity + PILOT.historical_capacity)
+    slots = agents * (PILOT.recent_capacity + PILOT.historical_capacity)
     if memory is not None:
         full, source = memory["bytes"] / memory["slots"] * slots, "measured for each slot"
     else:
         full, source = parts["replay.bin"] / found["slots"] * slots, "from the few slots above"
+    report = REPORT_BYTES if agents == 4 else REPORT_BYTES_8
     rest = sum(size for name, size in parts.items() if name != "replay.bin")
     snapshot = rest + full
     rows, result = [], []
@@ -269,7 +286,7 @@ def estimate(found: dict[str, Any], memory: dict[str, Any] | None) -> list[dict[
             "snapshots": kept,
             "shared": len(latest & milestones),
             "exports": exports,
-            "bytes": kept * snapshot + exports * found["export_bytes"] + completed * REPORT_BYTES,
+            "bytes": kept * snapshot + exports * found["export_bytes"] + completed * report,
         }
         result.append(one)
         rows.append(
@@ -290,8 +307,9 @@ def estimate(found: dict[str, Any], memory: dict[str, Any] | None) -> list[dict[
     print(
         f"\nassumes full memories of {slots:,} slots with {full / MIB:.1f} MiB ({source}), "
         f"{rest / MIB:.1f} MiB of everything else in a snapshot, "
-        f"{found['export_bytes'] / MIB:.1f} MiB for a set of exports, {REPORT_BYTES:,} bytes for "
+        f"{found['export_bytes'] / MIB:.1f} MiB for a set of exports, {report:,} bytes for "
         "a report, and no pins. A long run needs more, see checkpoint_sparse.py"
+        f"{'' if agents == 4 else ' --profile pilot8'}"
     )
     return result
 
@@ -302,6 +320,9 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--quick", action="store_true", required=True)
+    parser.add_argument(
+        "--profile", choices=PROFILES, default="smoke", help="four agents, or eight instances"
+    )
     parser.add_argument("--replay", choices=("small", "pilot"), help="also a large memory")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--repeats", type=int, default=10)
@@ -312,6 +333,8 @@ def main() -> None:
         raise SystemExit(f"there is no device {options.device}")
     if options.repeats < 1:
         parser.error("there must be a repeat")
+    if options.replay and options.profile == "smoke8":
+        parser.error("--replay has four agents; use checkpoint_sparse.py --profile pilot8")
     has_defect = ignores_bias(device)
     place = "virtual machine" if is_virtual_mac() else "physical machine"
     print(
@@ -320,18 +343,18 @@ def main() -> None:
     )
     if has_defect:
         print(f"{device} ignores the bias of nn.Linear: these are times of a wrong computation")
-    pilot = PopulationConfig(run="pilot", seed=0)
-    if pilot.model != smoke_config().model:
+    config = PROFILES[options.profile]()
+    if PopulationConfig(run="pilot", seed=0).model != config.model:
         raise SystemExit("the estimate needs networks of the same size")
     with tempfile.TemporaryDirectory(prefix="rinchess-checkpoint-") as directory:
-        summary: dict[str, Any] = {"smoke": smoke(device, options.repeats, Path(directory))}
+        summary: dict[str, Any] = {"smoke": smoke(device, options.repeats, Path(directory), config)}
     if options.replay:
         summary["replay"] = replay(options.replay, options.repeats)
-    summary["estimate"] = estimate(summary["smoke"], summary.get("replay"))
+    summary["estimate"] = estimate(summary["smoke"], summary.get("replay"), len(config.variants))
     print(f"\npeak resident memory of the process: {resident() / MIB:,.0f} MiB")
     if options.json:
         summary["host"] = {
-            "manifest": manifest(smoke_config(), device),
+            "manifest": manifest(config, device),
             "processor": processor(),
             "has_bias_defect": has_defect,
             "peak_resident": resident(),

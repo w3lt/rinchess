@@ -66,6 +66,21 @@ class StartConfig:
             raise ValueError(f"buckets need 1 <= low <= high and a weight: {self.buckets}")
 
 
+def requested_sources(
+    seed: int, pair: Pair, generation: int, quotas: Mapping[Source, int]
+) -> tuple[Source, ...]:
+    """Return what is requested for each start of a pair, by its ordinal.
+
+    It depends on nothing else, so the request of any retained game can be checked later.
+    """
+    tickets = [source for source in Source for _ in range(quotas.get(source, 0))]
+    random = stream(seed, "tickets", generation, *pair)
+    for last in range(len(tickets) - 1, 0, -1):
+        other = random.below(last + 1)
+        tickets[last], tickets[other] = tickets[other], tickets[last]
+    return tuple(tickets)
+
+
 class Planner:
     """Plans the starts of a run.
 
@@ -82,21 +97,29 @@ class Planner:
         self.seed = seed
         self.config = config or StartConfig()
 
-    def plan(self, pair: Pair, generation: int, view: ParentView) -> tuple[PlannedStart, ...]:
-        """Return the starts of one pair. They own their moves and do not need the view."""
+    def plan(
+        self,
+        pair: Pair,
+        generation: int,
+        view: ParentView,
+        *,
+        quotas: Mapping[Source, int] | None = None,
+    ) -> tuple[PlannedStart, ...]:
+        """Return the starts of one pair. They own their moves and do not need the view.
+
+        ``quotas`` are those of this pair in this generation, if not all pairs have the same.
+        """
         if view.generation != generation:
             raise ValueError(f"this view is for generation {view.generation}, not {generation}")
         if view.origin not in (None, (self.run, self.seed, self.rules)):
             raise ValueError("this view has other rules, another run, or another seed")
         parents = view.parents(pair)
-        tickets = [source for source in Source for _ in range(self.config.quotas.get(source, 0))]
-        random = stream(self.seed, "tickets", generation, *pair)
-        for last in range(len(tickets) - 1, 0, -1):
-            other = random.below(last + 1)
-            tickets[last], tickets[other] = tickets[other], tickets[last]
+        requested = requested_sources(
+            self.seed, pair, generation, self.config.quotas if quotas is None else quotas
+        )
         return tuple(
             _Ticket(self, pair, generation, ordinal, source).realize(parents)
-            for ordinal, source in enumerate(tickets)
+            for ordinal, source in enumerate(requested)
         )
 
 

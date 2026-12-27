@@ -20,7 +20,6 @@ from rinchess_rl.population.storage import export_state, import_state
 from rinchess_rl.strict import StateError, dumps, loads
 
 EXPORT_SET_FORMAT = "rinchess-population-export-set"
-EXPORT_SET_VERSION = 1
 
 
 def draft_export(
@@ -39,9 +38,12 @@ def draft_export(
         buffer = io.BytesIO()
         torch.save(state, buffer)
         files[f"{agent}.pt"] = [buffer.getvalue()]
+    tournament = config.tournament
+    layout = {} if tournament is None else {"tournament": tournament.to_record()}
     files["set.json"] = [
         dumps(
             {
+                **layout,
                 "run": config.run,
                 "branch": branch,
                 "label": config.label,
@@ -61,7 +63,7 @@ def draft_export(
     ]
     head = {
         "format": EXPORT_SET_FORMAT,
-        "version": EXPORT_SET_VERSION,
+        "version": config.record_version,
         "id": name,
         "run": config.run,
         "completed": boundary.completed,
