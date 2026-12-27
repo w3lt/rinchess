@@ -75,7 +75,7 @@ class Control:
             first = self.pending[0]
             raise ControlError(
                 f"{len(self.pending)} fixtures are pending, the first one is "
-                f"{first.definition}/{first.fixture} of {first.snapshot}"
+                f"{first.fixture!r} of {first.definition!r} for {first.snapshot}"
             )
 
     def scheduled(self, work: tuple[Fixture, ...]) -> "Control":

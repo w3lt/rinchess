@@ -46,6 +46,7 @@ from rinchess_rl.checkpoint.records import (
     follows,
     head_bytes,
     parse_head,
+    result_event,
 )
 from rinchess_rl.checkpoint.retention import retained
 from rinchess_rl.strict import StateError, dumps, items, loads, record
@@ -426,10 +427,9 @@ class RunStore:
         control = control.without(fixture)
         if stop is not None:
             control = _stopped(control, stop)
-        name = f"{fixture.snapshot}/{fixture.definition}/{fixture.fixture}"
         return self.publish(
             kind="result",
-            event_id=f"{self.branch}/result/{name}",
+            event_id=result_event(self.branch, fixture),
             content={"fixture": fixture.to_record(), "result": content, "stop": stop},
             control=control,
             fixture=fixture,

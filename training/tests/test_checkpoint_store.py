@@ -610,6 +610,54 @@ def test_an_evaluation_that_is_interrupted(tmp_path: Path) -> None:
     run.close()
 
 
+LOOK_ALIKE = (
+    (("a/b", "c"), ("a", "b/c")),
+    (("a", "b//c"), ("a/", "b/c"), ("a//b", "c"), ("a/b", "/c"), ("a/b/", "c")),
+    (('a","b', "c"), ("a", 'b","c')),
+    (("a\\", "b"), ("a", "\\b"), ("a\\\\", "b")),
+    (("é", "x"), ("e\u0301", "x"), ("\\u00e9", "x")),
+    (("1", "2/3"), ("1/2", "3"), ("[1", "2]")),
+)
+"""Definitions and fixtures that differ, but not if somebody only joins or escapes them badly."""
+
+
+@pytest.mark.parametrize("names", LOOK_ALIKE)
+def test_fixtures_that_look_alike_are_different(
+    tmp_path: Path, names: tuple[tuple[str, str], ...]
+) -> None:
+    run = new(tmp_path / "a", 1)
+    draft = bundle("s", 2)
+    work = [Fixture(draft.id, *one) for one in names]
+    run.publish(
+        kind="generation",
+        event_id="b/generation/1",
+        content={"report": {"document": "{}"}},
+        control=Control().scheduled(tuple(work)),
+        completed=2,
+        snapshot=draft,
+    )
+    for number, one in enumerate(work):
+        done = run.record_result(one, {"score": number})
+        assert done is not None
+        assert done.commit.event.fixture == one
+        assert one not in done.commit.control.pending
+        assert len(done.commit.control.pending) == len(work) - number - 1
+    run.head.control.require_ready()
+    run.close()
+
+    run = RunStore.open(tmp_path / "a", reserve=0)
+    count = len(run.history)
+    for number, one in enumerate(work):  # Each of them has its own result, also afterwards.
+        assert run.record_result(one, {"score": number}) is None
+        with pytest.raises(ConflictError):
+            run.record_result(one, {"score": number + 1})
+    assert len(run.history) == count
+    assert set(run.results()) == set(work)
+    assert len({one.event.id for one in run.history}) == count
+    advance(run)
+    run.close()
+
+
 def test_pending_work_keeps_its_snapshot(tmp_path: Path) -> None:
     run, work = with_work(tmp_path / "a", 1)
     for _ in range(4):

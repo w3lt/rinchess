@@ -1,6 +1,7 @@
 """The small immutable records that say what was published."""
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -186,6 +187,16 @@ class Commit:
         }
         if wrong := [name for name, is_right in rules.items() if not is_right]:
             raise StateError(f"the commit {self.id!r} is impossible: {wrong}"[:300])
+
+
+def result_event(branch: str, fixture: Fixture) -> str:
+    """Return the name of the event with the result of a fixture.
+
+    It is compact ASCII JSON like the keys of random numbers, because the evaluation chooses the
+    parts and may use any separator in them. Different fixtures never get the same name.
+    """
+    parts = (branch, "result", fixture.snapshot, fixture.definition, fixture.fixture)
+    return json.dumps(parts, separators=(",", ":"))
 
 
 def follows(child: Commit, parent: Commit) -> None:
