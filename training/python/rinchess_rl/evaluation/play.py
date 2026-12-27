@@ -181,14 +181,16 @@ def _choose(
         if game.pairing.mode == "greedy":
             game.opening.append(DrawnPly(count, None, None))
             continue
+        # Without the padding, whose width depends on the batch and changes the last bit of a sum.
+        columns = np.flatnonzero(legal[row])
         chances = action_probabilities(
-            q[row : row + 1], legal[row : row + 1], [definition.exploration]
+            q[row : row + 1, columns], legal[row : row + 1, columns], [definition.exploration]
         )[0]
         chosen = choose(chances, game.pairing.draw(definition.seed, game.leg, ply).unit())
         positive = chances[chances > 0]
         entropy = float(-(positive * np.log(positive)).sum()) + 0.0  # Never -0.
         game.opening.append(DrawnPly(count, float(chances[chosen]), entropy))
-        actions[row] = chosen
+        actions[row] = columns[chosen]
     return np.asarray(actions, np.int64)
 
 
