@@ -87,6 +87,7 @@ type _Record = tuple[bytes, bytes]
 type _Rules = tuple[str, int, str]
 """The draw policy, the largest number of plies, and the perspective."""
 
+def describe_moves(moves: list[str]) -> tuple[list[tuple[str, bool, bool, bool, bool]], str]: ...
 def check_records(
     records: list[_Record], rules: _Rules, workers: int
 ) -> list[tuple[tuple[float, bool, bool, int] | None, str]]: ...
