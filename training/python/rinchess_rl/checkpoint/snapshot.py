@@ -84,7 +84,7 @@ def draft_snapshot(name: str, snapshot: Snapshot, parent: Mapping[str, str] | No
 
     add("replay", *pack(state.memory, origin_of(state.config)))
     for agent, learner in state.learners.items():
-        add(f"learner-{agent}", *_pack_learner(learner))
+        add(f"learner-{agent}", *_pack_learner(agent, learner))
     add("random", *snapshot.randomness.to_parts())
     head = {
         "format": SNAPSHOT_FORMAT,
@@ -135,8 +135,25 @@ def _boundary_record(snapshot: Snapshot) -> dict[str, Any]:
     }
 
 
-def _pack_learner(state: LearnerState) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
+def _hash(arrays: Mapping[str, NDArray[Any]]) -> str:
+    digest = hashlib.sha256()
+    for part in chunks(arrays):
+        digest.update(part)
+    return digest.hexdigest()
+
+
+def _pack_learner(
+    agent: str, state: LearnerState
+) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
+    """Return a document and arrays, which name each other.
+
+    The tensors of all agents have equal names and shapes, so nothing else could tell whether two
+    files were exchanged.
+    """
+    arrays = {name: tensor.numpy() for name, tensor in state.tensors()}
     document = {
+        "agent": agent,
+        "tensors_sha256": _hash(arrays),
         "updates": state.updates,
         **{
             kind: {
@@ -151,12 +168,25 @@ def _pack_learner(state: LearnerState) -> tuple[dict[str, Any], dict[str, NDArra
             "options": dict(state.optimizer.options),
         },
     }
-    return document, {name: tensor.numpy() for name, tensor in state.tensors()}
+    return document, arrays
 
 
-def _unpack_learner(document: Any, arrays: Mapping[str, NDArray[Any]]) -> LearnerState:
+def _unpack_learner(agent: str, document: Any, arrays: Mapping[str, NDArray[Any]]) -> LearnerState:
     label = "a learner"
-    found = record(document, label, updates=int, online=dict, target=dict, optimizer=dict)
+    found = record(
+        document,
+        label,
+        agent=str,
+        tensors_sha256=str,
+        updates=int,
+        online=dict,
+        target=dict,
+        optimizer=dict,
+    )
+    if found["agent"] != agent:
+        raise StateError(f"this is the learner of {found['agent']!r}")
+    if found["tensors_sha256"] != _hash(arrays):
+        raise StateError("these are the tensors of another learner")
     parts: dict[str, dict[str, Tensor]] = {
         name: {} for name in ("online", "target", "step", "exp_avg", "exp_avg_sq")
     }
@@ -208,7 +238,7 @@ def read_snapshot(directory: Path, reference: Reference) -> Snapshot:
     learners = {}
     for agent in config.variants:
         try:
-            learners[agent] = _unpack_learner(*_parts(files, f"learner-{agent}"))
+            learners[agent] = _unpack_learner(agent, *_parts(files, f"learner-{agent}"))
         except StateError as error:
             raise StateError(f"{agent}: {error}") from None
     rest = record(

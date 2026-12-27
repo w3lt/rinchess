@@ -12,7 +12,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from mutants import mutant  # noqa: E402
-from replay_cases import assert_same_rows  # noqa: E402
+from replay_cases import assert_same_rows, mate_in, play  # noqa: E402
 from replay_games import Driver  # noqa: E402
 from rinchess_rl.replay import (  # noqa: E402
     GameRules,
@@ -373,6 +373,29 @@ def test_a_renamed_memory_derives_games_from_inherited_parents(memory: ReplayMem
     assert {one.start.run for one in before.games().values()} == {"one"}
     old = {id(one) for one in before.games().values()}
     assert not old & {id(one) for one in child.capture().games().values()}
+
+
+def test_a_renamed_mate_gives_reverse_starts() -> None:
+    """Random games of this length have no mate, so the parents are played from a script."""
+    source = new()
+    starts = [
+        replace(one, realized=Source.STANDARD, moves=b"", fallback=None, requested=Source.STANDARD)
+        for one in generation(new())
+        if one.ordinal == 0
+    ]
+    source.commit(0, [play(one, mate_in(8), leg=leg) for one in starts for leg in (0, 1)])
+    child = new("two")
+    child.restore(renamed(source.capture(), "two"))
+    planner = Planner("two", RULES, seed=3, config=replace(STARTS, buckets=((1, 4, 1),)))
+    view = child.freeze(1)
+    found = [one for pair in child.pairs for one in planner.plan(pair, 1, view)]
+    view.release()
+    derived = [one for one in found if one.realized is Source.REVERSE]
+    assert len(derived) == len(child.pairs)
+    parents = {one.lineage.parent.run for one in derived if one.lineage}
+    assert parents == {one.run for one in derived} == {"two"}
+    child.commit(1, Driver(3).play(pair_games(found), RULES))
+    copied(child)  # Verifies all games and where they come from.
 
 
 def test_a_memory_that_was_not_renamed_belongs_to_nobody_else(memory: ReplayMemory) -> None:
