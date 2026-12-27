@@ -60,6 +60,8 @@ def reports(directory: Path) -> list[dict[str, Any]]:
                 report = json.loads(store.event(commit)["report"]["document"])
                 for name in ("seconds", "plies_per_second_of_collection", "memory"):
                     del report[name]
+                for agent in report["agents"].values():
+                    agent.pop("seconds", None)  # Only a tournament has them.
                 found.append(report)
     return found
 

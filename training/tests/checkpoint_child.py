@@ -19,7 +19,7 @@ import torch
 from population_cases import EVERYTHING, smoke
 from rinchess_rl.checkpoint import Fixture, ManagedRun, use_strict_profile
 from rinchess_rl.model import preset
-from rinchess_rl.population import runner
+from rinchess_rl.population import runner, smoke8_config
 
 SMALL = preset("tiny", blocks=1, width=16)
 
@@ -64,13 +64,13 @@ def work(
     kill: str | None = None,
     has_evaluation: bool = False,
     is_greedy: bool = False,
-    config: dict[str, Any] | None = None,
+    is_eight: bool = False,
 ) -> None:
     """Create or resume a run, and complete some generations.
 
-    ``kill`` is ``learning gamma``, ``schedule``, or the name of a step of ``RunStore``, and
-    applies to the last generation, or to the last result if there is an evaluation. A greedy
-    evaluation uses global random numbers wherever it can.
+    ``kill`` is ``learning`` and the name of an agent, ``schedule``, or the name of a step of
+    ``RunStore``, and applies to the last generation, or to the last result if there is an
+    evaluation. A greedy evaluation uses global random numbers wherever it can.
     """
     is_last = False
 
@@ -93,13 +93,15 @@ def work(
     if action == "create":
         seed_everything()
         found = smoke(**{**EVERYTHING, "model": SMALL}).config
+        if is_eight:
+            found = smoke8_config(model=SMALL)
         run = ManagedRun.create(Path(directory), found, is_strict=True, **options)
     else:
         run = ManagedRun.resume(Path(directory), **options)
     learn = runner.Population._learn
 
     def learn_or_die(self: Any, name: str, *more: Any) -> Any:
-        if is_last and kill == "learning gamma" and name == "gamma":
+        if is_last and kill == f"learning {name}":
             weight = next(self._learners[name].online.parameters())
             weight.data.zero_()  # As if an update was half done.
             die()

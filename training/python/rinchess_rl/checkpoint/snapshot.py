@@ -52,7 +52,8 @@ from rinchess_rl.strict import (
 )
 
 SNAPSHOT_FORMAT = "rinchess-population-snapshot"
-SNAPSHOT_VERSION = 1
+SNAPSHOT_VERSIONS = (1, 2)
+"""See ``PopulationConfig.record_version``."""
 
 _PLAIN = (torch.float16, torch.float32, torch.float64, torch.int64, torch.int32, torch.uint8)
 _KINDS = {str(torch.zeros(0, dtype=one).numpy().dtype.str): one for one in (*_PLAIN, torch.bool)}
@@ -88,7 +89,7 @@ def draft_snapshot(name: str, snapshot: Snapshot, parent: Mapping[str, str] | No
     add("random", *snapshot.randomness.to_parts())
     head = {
         "format": SNAPSHOT_FORMAT,
-        "version": SNAPSHOT_VERSION,
+        "version": state.config.record_version,
         "versions": VERSIONS,
         "id": name,
         "run": state.config.run,
@@ -227,6 +228,7 @@ def read_snapshot(directory: Path, reference: Reference) -> Snapshot:
     manifest, files = read_bundle(directory, reference)
     check_manifest(manifest)
     config = PopulationConfig.from_record(_json(files, "configuration.json"))
+    versions(manifest, "the manifest", version=config.record_version)
     expected = {"configuration.json", "boundary.json"} | {
         f"{stem}.{kind}"
         for stem in ("replay", "random", *(f"learner-{agent}" for agent in config.variants))
@@ -282,7 +284,9 @@ def check_manifest(manifest: dict[str, Any]) -> None:
         raise StateError(
             "this is no complete snapshot of a population, so nothing can go on from it"
         )
-    versions(manifest, label, version=SNAPSHOT_VERSION, versions=VERSIONS)
+    if manifest.get("version") not in SNAPSHOT_VERSIONS:
+        raise StateError(f"{label}: this program does not read version {manifest.get('version')}")
+    versions(manifest, label, versions=VERSIONS)
     record(
         manifest,
         label,
