@@ -113,12 +113,18 @@ def train(run: ManagedRun, options: argparse.Namespace) -> None:
         )
 
 
+def set_profile(options: argparse.Namespace) -> None:
+    """Use one thread for everything if every bit has to be repeated."""
+    if options.strict:
+        use_strict_profile()
+        options.workers = 1
+
+
 def create(options: argparse.Namespace) -> None:
     """Begin a new run."""
     require_ignored(options.directory)
     config, device = configuration(options), usable_device(options.device)
-    if options.strict:
-        use_strict_profile()
+    set_profile(options)
     # No part of a run uses these today. If one ever does, it begins with the same numbers.
     random.seed(config.seed)
     np.random.seed(config.seed % 2**32)  # noqa: NPY002
@@ -132,8 +138,7 @@ def create(options: argparse.Namespace) -> None:
 def resume(options: argparse.Namespace) -> None:
     """Go on with a run."""
     device = usable_device(options.device)
-    if options.strict:
-        use_strict_profile()
+    set_profile(options)
     train(ManagedRun.resume(options.directory, device, workers=options.workers), options)
 
 

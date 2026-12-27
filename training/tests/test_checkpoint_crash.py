@@ -137,6 +137,11 @@ def test_a_killed_process_loses_and_repeats_nothing_published(
     assert verify(before).commits == KILLS[name] + 1
     if KILLS[name] == 2:
         assert_same_boundary(boundaries(before)[2], boundaries(runs / "two")[2])
+    # What was left over is shown, and is still there after another process went on.
+    leftovers = set(inspect(before)["leftovers"])
+    assert bool(leftovers) == (name not in ("learning gamma", "head replaced", "published"))
+    kept = {one for one in leftovers if "pruned-" not in one}
+    assert set(inspect(killed / name)["leftovers"]) == kept
     assert_same_run(killed / name, runs / "four")
 
 

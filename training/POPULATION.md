@@ -5,8 +5,8 @@ distinguishes them, how they choose, the order of a generation, how many updates
 what happens if something fails. The networks are defined in [ARCHITECTURE.md](ARCHITECTURE.md),
 the update in [LEARNING.md](LEARNING.md), games and memories in [REPLAY.md](REPLAY.md).
 
-This is phase IV-C.3. There are no evaluation matches, no checkpoints from which training could go
-on, and no evolution. **Nothing here was trained for longer than a test.** Loss, entropy, and the
+This is phase IV-C.3. There are no evaluation matches and no evolution. How a run survives the end
+of its process is defined in [CHECKPOINTS.md](CHECKPOINTS.md). **Nothing here was trained for longer than a test.** Loss, entropy, and the
 other numbers of a report say nothing about playing strength, style, or progress.
 
 | Module | Responsibility |
@@ -17,6 +17,7 @@ other numbers of a report say nothing about playing strength, style, or progress
 | `budget` | from insertions to updates, in integers |
 | `runner` | one generation from the plan to its publication, and failures |
 | `config`, `manifest` | all choices of a run, and where it was made |
+| `state` | everything at a boundary, and whether its parts fit together |
 | `storage` | one agent in a file, for inference |
 | `probes`, `telemetry` | diagnostics on fixed positions, and summaries |
 
@@ -181,7 +182,9 @@ the run**, also if no memory was changed yet:
 - all networks are marked, so also agents that somebody kept refuse to work,
 - `boundary` with the last report stays as it was, and so do agents that were exported before.
 
-Start again from a new `Population`. Going on from a file belongs to IV-C.4. An interruption
+Start again from a new `Population`, or from the last boundary: `capture` returns independent copies of
+everything at a healthy one, and `Population.restored` goes on from them. `ManagedRun` in
+[CHECKPOINTS.md](CHECKPOINTS.md) does that with files. An interruption
 right after the publication finds a completed generation and breaks nothing.
 
 ## Reports
@@ -269,7 +272,8 @@ would track.
 ## Limits
 
 - Physical Macs and CUDA are untested, see above.
-- Nothing can be resumed, and there is no evaluation of strength.
+- `population_run.py` writes nothing that can be resumed; `checkpoint_run.py` does. There is no
+  evaluation of strength.
 - During warm-up, networks are evaluated although every choice is uniform. That is intended, so
   that the path is always the same, but it takes most of the time of these generations.
 - On `mps`, the first evaluation of each new number of rows takes longer, about 0.2 s here, because

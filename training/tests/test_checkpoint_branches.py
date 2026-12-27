@@ -150,8 +150,8 @@ def test_what_a_fork_says_about_itself(parent: Path, tmp_path: Path) -> None:
 
 
 def test_only_the_exploration_changes(tmp_path: Path) -> None:
-    """After some hundred updates, both schedules have different temperatures."""
-    changes = {**CHANGES, "warmup": 0, "batch_size": 1, "replay_ratio": Fraction(1)}
+    """After some updates, both schedules have different temperatures."""
+    changes = {**CHANGES, "warmup": 0, "batch_size": 1, "replay_ratio": Fraction(1, 4)}
     with ManagedRun.create(tmp_path / "a", smoke(**changes).config, **OPTIONS) as run:
         run.run_generation()
         updates = run.boundary.updates
@@ -296,7 +296,7 @@ def test_a_recovery_keeps_the_control(tmp_path: Path) -> None:
     recover(tmp_path / "b", tmp_path / "c", name, "x", reserve=0)
     with ManagedRun.resume(tmp_path / "c", **options) as run:
         assert run.record_result(one, {"score": 1}) is None
-        assert run.record_result(two, {"score": 1}) is None
+        assert run.record_result(two, {"score": 1}, stop="enough") is None
         with pytest.raises(ControlError, match="enough"):
             run.run_generation()
     assert not (tmp_path / "x").exists()

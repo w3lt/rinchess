@@ -119,8 +119,8 @@ removes the marks when everything is done. If the step fails, the marks stay. Wh
 | every use of this learner, or of another one with the same network | `LearnerInvalidError` |
 
 Every mark belongs to the learner that set it, and no other learner removes it, also not when it
-rejects a batch and restores buffers. There is no way back, also not by `load_state_dict`: create a new network, or load a file. Restoring
-a learner belongs to IV-C.4. Copies (`deepcopy`) and files from before the step are independent
+rejects a batch and restores buffers. There is no way back, also not by `load_state_dict`: create a new network, or load a file. A new learner
+can `restore` what `capture` returned before the failure. Copies (`deepcopy`) and files from before the step are independent
 and stay usable. Copies of an invalid network are invalid too.
 
 **What cannot be guaranteed.** Python cannot take a reference back, and PyTorch is not changed for
@@ -275,8 +275,8 @@ an update.
 - The network sees at most eight positions, so values can depend on repetitions that it cannot
   see.
 - Repeated computations on the CPU with several threads can differ in the last bit: two
-  runs of the comparison above differed by up to 6e-8 in a gradient. A mode for exact repetition
-  belongs to IV-C.4.
+  runs of the comparison above differed by up to 6e-8 in a gradient. The strict profile in
+  [CHECKPOINTS.md](CHECKPOINTS.md) repeats every bit.
 - Weight decay also applies to biases, normalization, and embeddings. That is a pilot value.
 - CUDA is untested.
 - `Learner` accepts any `nn.Module` within the limits of [Networks and ownership](#networks-and-ownership).

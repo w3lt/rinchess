@@ -210,6 +210,16 @@ class RunStore:
             raise StateError("nothing was published yet")
         return self._history[-1]
 
+    def leftovers(self) -> list[str]:
+        """Return what earlier attempts left. It means nothing, and nobody removes it."""
+        known = {one.snapshot.id for one in self._history}
+        known |= {one.export.id for one in self._history if one.export is not None}
+        return [
+            f"{place}/{name}"
+            for place in ("snapshots", "exports", "staging")
+            for name in sorted(names_in(self.directory / place) - known)
+        ]
+
     def snapshot(self, reference: Reference) -> Path:
         """Return the directory of a snapshot."""
         return self.directory / "snapshots" / reference.id
@@ -316,6 +326,8 @@ class RunStore:
     def _place(self, kind: str, draft: Draft) -> Reference:
         """Write and check a bundle, and give it its final name."""
         staged = self.directory / "staging" / draft.id
+        if os.path.lexists(staged):
+            raise StateError(f"{staged.name} exists already")
         try:
             reference = write_bundle(staged, draft, self._step)
             (draft.check or check_bundle)(staged, reference)
@@ -397,11 +409,13 @@ class RunStore:
     ) -> Published | None:
         """Publish the result of a pending fixture, and perhaps a decision to stop, as one step.
 
-        Returns ``None`` if exactly this result is already there. Another one for the same
-        fixture is a ``ConflictError``: what was published first counts, whoever tries again.
+        Returns ``None`` if exactly this result is already there, with the same decision.
+        Another one for the same fixture is a ``ConflictError``: what was published first counts,
+        whoever tries again.
         """
         self.require_writer()
-        result = _digest(dumps(content))
+        # The decision is a part of it: a retry with another one must not be ignored.
+        result = _digest(dumps({"result": content, "stop": stop}))
         if fixture in self._results:
             if self._results[fixture] == result:
                 return None

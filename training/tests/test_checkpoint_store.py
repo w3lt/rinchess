@@ -575,6 +575,8 @@ def test_an_evaluation_that_is_interrupted(tmp_path: Path) -> None:
     assert run.record_result(work[1], {"score": 1}) is None
     with pytest.raises(ConflictError):
         run.record_result(work[1], {"score": 2})
+    with pytest.raises(ConflictError):  # A decision must not get lost.
+        run.record_result(work[1], {"score": 1}, stop="enough")
     with pytest.raises(ControlError, match="not pending"):
         run.record_result(Fixture(work[0].snapshot, "fake/2", "0"), {})
     run.record_result(work[0], {"score": 3})

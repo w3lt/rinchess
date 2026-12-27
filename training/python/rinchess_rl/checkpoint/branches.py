@@ -389,6 +389,7 @@ def inspect(directory: Path) -> dict[str, Any]:
             "control": head.control.to_record(),
             "results": len(store.results()),
             "snapshots": rows,
+            "leftovers": store.leftovers(),
             "exports": [
                 {"export": one.export.id, "completed": one.completed}
                 for one in store.history
