@@ -16,7 +16,7 @@ import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Self
 
 import torch
 from torch import Tensor, nn
@@ -37,6 +37,13 @@ from rinchess_rl.population.collect import (
 )
 from rinchess_rl.population.config import PopulationConfig, to_json
 from rinchess_rl.population.probes import architecture_report, greedy_agreement, state_on_cpu
+from rinchess_rl.population.state import (
+    Ancestor,
+    Boundary,
+    GenerationReport,
+    PopulationState,
+    check_population,
+)
 from rinchess_rl.population.storage import ExportedAgent
 from rinchess_rl.population.telemetry import (
     UpdateLog,
@@ -50,51 +57,11 @@ from rinchess_rl.replay.identity import GameId
 from rinchess_rl.replay.memory import ReplayMemory
 from rinchess_rl.replay.report import describe_starts
 from rinchess_rl.replay.starts import Planner, pair_games
+from rinchess_rl.strict import StateError
 
 
 class PopulationInvalidError(RuntimeError):
     """A generation was not completed. The run cannot go on, and nothing can be exported."""
-
-
-@dataclass(frozen=True, slots=True)
-class GenerationReport:
-    """What a completed generation did. It never changes."""
-
-    generation: int
-    is_eligible: bool
-    """Whether every agent had enough insertions to learn."""
-    insertions: int
-    """New insertions of all agents together."""
-    steps: int
-    """Updates of each learner."""
-    carry: int
-    """What is left for the next generation, in units of ``Budget.units_per_row``."""
-    document: str
-    """All numbers as JSON."""
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return a new copy of all numbers."""
-        found: dict[str, Any] = json.loads(self.document)
-        return found
-
-
-@dataclass(frozen=True, slots=True)
-class Boundary:
-    """The state between two generations, apart from memories and networks."""
-
-    generation: int | None = None
-    """The last completed one."""
-    carry: int = 0
-    updates: int = 0
-    """Successful updates of each learner."""
-    first_eligible: int | None = None
-    eligible_insertions: int = 0
-    """Insertions of all agents in generations that paid for updates."""
-    mateless: int = 0
-    """Completed generations since the last one with a mate."""
-    first_mate: str | None = None
-    """The shortest mate of the first generation with any, by the name of its game."""
-    report: GenerationReport | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,8 +115,40 @@ class Population:
             for module in network.modules()
         ]
         self._digest = self._current_digest()
+        self._ancestry: tuple[Ancestor, ...] = ()
         self._state = _State(Boundary(), self._memory.state())
         require_separate(self._learners)
+
+    @classmethod
+    def restored(
+        cls,
+        state: PopulationState,
+        device: torch.device | str = "cpu",
+        *,
+        workers: int | None = None,
+        probes: bool = True,
+    ) -> Self:
+        """Continue from the result of ``capture``, on any device.
+
+        All parts are new objects, made by the usual constructors, and then get their numbers.
+        Global random numbers are neither used nor changed. Raises ``StateError`` if a part is
+        damaged or contradicts another one.
+        """
+        check_population(state)
+        population = cls(state.config, device, workers=workers, probes=probes)
+        if population._describe_networks() != state.networks:
+            raise StateError("the networks have other classes or configurations")
+        population._memory.restore(state.memory)
+        for name, learner in population._learners.items():
+            try:
+                learner.restore(state.learners[name])
+            except StateError as error:
+                raise StateError(f"the learner {name}: {error}") from None
+        population._require_reported_memory(state.boundary)
+        population._ancestry = state.ancestry
+        population._state = _State(state.boundary, population._memory.state())
+        population._require_unchanged(state.boundary)
+        return population
 
     @property
     def config(self) -> PopulationConfig:
@@ -190,6 +189,34 @@ class Population:
         agent = copy.deepcopy(self._agents[name]).cpu().eval().requires_grad_(False)
         variant = self._config.variants[name]
         return ExportedAgent(name, variant, agent, boundary.generation, boundary.updates)
+
+    def capture(self) -> PopulationState:
+        """Return everything that later generations depend on, apart from global random numbers.
+
+        Raises ``PopulationInvalidError`` during a generation and after a failure, and
+        ``RuntimeError`` or ``StateError`` if a part was used or changed since the last one.
+        Changes nothing.
+        """
+        boundary = self._require_boundary()
+        synchronizer(self.device)()
+        self._require_unchanged(boundary)
+        state = PopulationState(
+            config=self._config,
+            boundary=boundary,
+            memory=self._memory.capture(),
+            learners={name: learner.capture() for name, learner in self._learners.items()},
+            networks=self._describe_networks(),
+            ancestry=self._ancestry,
+        )
+        check_population(state)
+        return state
+
+    def abandon(self, reason: str) -> None:
+        """End the run, for example because its last generation could not be written.
+
+        Every later use raises ``PopulationInvalidError``, as after a failed generation.
+        """
+        self._invalidate(reason)
 
     def run_generation(self, *, order: Sequence[str] | None = None) -> GenerationReport:
         """Play, commit, and learn, and return the report of the completed generation.
@@ -236,21 +263,50 @@ class Population:
         }
         return hashlib.sha256(to_json(parts).encode()).hexdigest()
 
+    def _describe_networks(self) -> dict[str, dict[str, Any]]:
+        """Return what both networks of each agent are, as plain data."""
+        found = {}
+        for name, learner in self._learners.items():
+            parts: dict[str, Any] = {}
+            for kind, network in (("online", learner.online), ("target", learner.target)):
+                assert isinstance(network, Agent)
+                parts[kind] = {
+                    "agent": type(network).__name__,
+                    "network": type(network.network).__name__,
+                    "configuration": network.network.config.to_dict(),
+                    "policy": network.policy.to_dict(),
+                }
+            found[name] = parts
+        return found
+
+    def _require_reported_memory(self, boundary: Boundary) -> None:
+        """Compare all counts of the memories with those of the last report."""
+        if boundary.report is None:
+            return
+        reported = boundary.report.to_dict()["agents"]
+        for name, stats in json.loads(to_json(self._memory.stats().agents)).items():
+            if reported[name].get("memory") != stats:
+                raise StateError(f"the memory of {name} has other counts than its last report")
+
     def _require_equal_updates(self, expected: int) -> None:
         counts = {name: learner.updates for name, learner in self._learners.items()}
         if set(counts.values()) != {expected}:
             raise RuntimeError(f"every learner should have {expected} updates: {counts}")
 
-    def _generate(self, before: Boundary, order: Sequence[str]) -> Boundary:
-        begin = time.perf_counter()
-        clock = Clock(synchronizer(self.device))
-        generation = 0 if before.generation is None else before.generation + 1
+    def _require_unchanged(self, boundary: Boundary) -> None:
+        """Raise ``RuntimeError`` if anybody used a part since the last generation."""
         if self._current_digest() != self._digest:
             raise RuntimeError("the configuration of a part was changed during the run")
         if self._memory.state() != self._state.replay:
             raise RuntimeError("a memory was used between two generations")
-        self._require_equal_updates(before.updates)
+        self._require_equal_updates(boundary.updates)
         require_separate(self._learners)
+
+    def _generate(self, before: Boundary, order: Sequence[str]) -> Boundary:
+        begin = time.perf_counter()
+        clock = Clock(synchronizer(self.device))
+        generation = before.completed
+        self._require_unchanged(before)
 
         with clock.phase("planning"):
             starts, planned = self._plan(generation)

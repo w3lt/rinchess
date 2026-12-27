@@ -1,28 +1,76 @@
 """Scripted players and small runs for the tests of the population."""
 
+import json
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 from rinchess_rl import Observation, Start, VectorChessEnv
+from rinchess_rl.learning.state import differences
+from rinchess_rl.model import preset
 from rinchess_rl.population import AGENTS, Exploration, Population, smoke_config
 from rinchess_rl.population.collect import Collection, collect
+from rinchess_rl.population.state import GenerationReport, PopulationState
 from rinchess_rl.replay import (
     Episode,
     GameRules,
     PlannedGame,
     PlannedStart,
+    ReplayConfig,
+    StartConfig,
     from_uci,
     to_uci,
 )
 from rinchess_rl.replay.identity import Source
+from rinchess_rl.replay.storage import same_state
 
 RULES = GameRules(draw_policy="auto", max_plies=30, perspective="actor", history=8)
 EXPLICIT = GameRules(draw_policy="explicit", max_plies=30, perspective="actor", history=8)
 SHARP = Exploration(0.1, 0.3)
 GREEDY = Exploration(0.0, 0.05)
+
+
+EVERYTHING: dict[str, Any] = {
+    "model": preset("tiny", blocks=1),
+    "rules": GameRules(draw_policy="auto", max_plies=12, perspective="actor", history=8),
+    "starts": StartConfig(quotas={Source.STANDARD: 1, Source.ALTERNATIVE: 1}),
+    "replay": ReplayConfig(
+        recent_capacity=150, historical_capacity=40, recent_probability=0.6, alpha=0.5
+    ),
+    "warmup": 100,
+    "replay_ratio": Fraction(1, 7),
+}
+"""A run whose third generation has full tiers, derived starts, and a carry. Each agent inserts
+144 rows in a generation, and games are drawn by the root of their rows."""
+
+
+def without_times(report: GenerationReport) -> dict[str, Any]:
+    """Return a report without what depends on the clock and the machine."""
+    found = report.to_dict()
+    for name in ("seconds", "plies_per_second_of_collection", "memory"):
+        del found[name]
+    return found
+
+
+def different(one: PopulationState, two: PopulationState) -> list[str]:
+    """Return everything in which two states differ, apart from times in the last report."""
+    found = [
+        name
+        for name in ("config", "networks", "ancestry")
+        if getattr(one, name) != getattr(two, name)
+    ]
+    found += [f"memory: {name}" for name in same_state(one.memory, two.memory)]
+    for name in one.learners.keys() | two.learners.keys():
+        found += [f"{name}: {part}" for part in differences(one.learners[name], two.learners[name])]
+    boundaries = [
+        (replace(b, report=None), b.report and json.dumps(without_times(b.report), sort_keys=True))
+        for b in (one.boundary, two.boundary)
+    ]
+    return found + ["boundary"] * (boundaries[0] != boundaries[1])
 
 
 class Scripted:

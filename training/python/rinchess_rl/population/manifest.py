@@ -44,6 +44,20 @@ def _virtual() -> bool | None:
     return done.stdout.strip() == "1"
 
 
+def source_versions() -> dict[str, Any]:
+    """Return the revision of the source and the versions of all packages."""
+    status = _git("status", "--porcelain")
+    return {
+        "source": {
+            "tested": _git("rev-parse", "HEAD"),
+            "base": _git("merge-base", "HEAD", "origin/main"),
+            "is_dirty": None if status is None else bool(status),
+        },
+        "packages": {name: _version(name) for name in _PACKAGES},
+        "is_virtual_mac": _virtual(),
+    }
+
+
 def manifest(config: PopulationConfig, device: torch.device | str) -> dict[str, Any]:
     """Return everything that is needed to repeat a run, as plain data.
 
@@ -51,18 +65,11 @@ def manifest(config: PopulationConfig, device: torch.device | str) -> dict[str, 
     """
     pilot = PopulationConfig(run=config.run, seed=config.seed).to_dict()
     resolved = config.to_dict()
-    status = _git("status", "--porcelain")
     found: dict[str, Any] = {
         "version": MANIFEST_VERSION,
-        "source": {
-            "tested": _git("rev-parse", "HEAD"),
-            "base": _git("merge-base", "HEAD", "origin/main"),
-            "is_dirty": None if status is None else bool(status),
-        },
-        "packages": {name: _version(name) for name in _PACKAGES},
+        **source_versions(),
         "python": platform.python_version(),
         "platform": platform.platform(),
-        "is_virtual_mac": _virtual(),
         "device": str(torch.device(device)),
         "mps_fallback": os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK"),
         "threads": {

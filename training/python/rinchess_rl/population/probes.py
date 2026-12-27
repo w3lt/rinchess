@@ -14,6 +14,7 @@ from torch import Tensor, nn
 
 from rinchess_rl.env import Observation, Start, VectorChessEnv
 from rinchess_rl.learning.agent import Agent
+from rinchess_rl.learning.state import copies_on_cpu
 from rinchess_rl.learning.targets import legal_argmax
 from rinchess_rl.model.backbone import RelationalBlock
 from rinchess_rl.model.config import ModelConfig
@@ -45,18 +46,8 @@ def probe_observation(history: int) -> Observation:
 
 
 def state_on_cpu(network: nn.Module) -> dict[str, Tensor]:
-    """Return copies of all parameters and buffers on the CPU.
-
-    They leave the device together, because hundreds of small copies take seconds on ``mps``.
-    """
-    state = {name: tensor.detach() for name, tensor in network.state_dict().items()}
-    found: dict[str, Tensor] = {}
-    for kind in {tensor.dtype for tensor in state.values()}:
-        names = [name for name, tensor in state.items() if tensor.dtype == kind]
-        joined = torch.cat([state[name].flatten() for name in names]).cpu()
-        parts = torch.split(joined, [state[name].numel() for name in names])
-        found |= {n: part.view(state[n].shape) for n, part in zip(names, parts, strict=True)}
-    return {name: found[name] for name in state}
+    """Return copies of all parameters and buffers on the CPU."""
+    return copies_on_cpu(network.state_dict())
 
 
 def with_weights(network: QNetwork, config: ModelConfig) -> QNetwork:

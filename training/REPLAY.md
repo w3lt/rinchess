@@ -5,7 +5,7 @@ learner gets back. The rules of an episode are in
 [the contract](../crates/rinchess-rl/ARCHITECTURE.md), the update in [LEARNING.md](LEARNING.md).
 
 This is phase IV-C.2. [POPULATION.md](POPULATION.md) describes the agents that play these games.
-There is still no checkpoint of a memory. **No network was trained to play chess**, and nothing here says how
+[CHECKPOINTS.md](CHECKPOINTS.md) describes how a memory is stored. **No network was trained to play chess**, and nothing here says how
 well anybody plays.
 
 | Module | Responsibility |
@@ -216,8 +216,9 @@ a key. The key is `["rinchess-replay",1,purpose,...]` as compact ASCII JSON, whe
   knight, bishop, rook, queen) with absolute squares, decisions by ply.
 - The order of pairs, slots, and games, the number of threads, and calls of `stats`, `tiers`,
   `streams`, or the reports change nothing.
-- `memory.state()` returns all counters and states as plain data for the checkpoints of a later
-  phase. The rows are in `tiers(agent)`. Nothing can be saved or loaded yet.
+- `memory.state()` returns the usual counters and states as plain data, to look at.
+  `memory.capture()` returns everything, with games and slots in their order, and
+  `memory.restore(state)` brings a new memory to exactly that point.
 - For `alpha` other than 0, 0.5, and 1, a power is computed by the C library, so another platform
   could round it differently and choose another row in very rare cases.
 

@@ -10,7 +10,7 @@ is never cut off, but one that takes longer than the last can exceed the time.
 The output directory gets ``manifest.json``, one line of ``generations.jsonl`` for each completed
 generation, and with ``--export`` the agents of the last completed one. An interruption
 during a generation ends the run. What was written before stays valid, but training cannot be
-resumed from it: that belongs to phase IV-C.4.
+resumed from it. ``checkpoint_run.py`` writes runs that can go on.
 """
 
 import argparse
@@ -172,7 +172,7 @@ def main() -> None:
         if isinstance(error, KeyboardInterrupt):
             raise SystemExit(130) from None
         raise
-    print(f"completed {(population.boundary.generation or 0) + 1} generations")
+    print(f"completed {population.boundary.completed} generations")
 
 
 if __name__ == "__main__":

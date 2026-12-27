@@ -20,11 +20,12 @@ from rinchess_rl.population.policy import (
     action_probabilities,
     choose,
 )
-from rinchess_rl.population.runner import (
+from rinchess_rl.population.runner import Population, PopulationInvalidError
+from rinchess_rl.population.state import (
+    Ancestor,
     Boundary,
     GenerationReport,
-    Population,
-    PopulationInvalidError,
+    PopulationState,
 )
 from rinchess_rl.population.storage import ExportedAgent, load_exported, save_exported
 from rinchess_rl.population.variants import (
@@ -42,6 +43,7 @@ __all__ = [
     "PILOT_VARIANTS",
     "POPULATION_RULES",
     "VARIANTS",
+    "Ancestor",
     "Boundary",
     "Budget",
     "CollectionError",
@@ -51,6 +53,7 @@ __all__ = [
     "Population",
     "PopulationConfig",
     "PopulationInvalidError",
+    "PopulationState",
     "Schedule",
     "Variant",
     "action_probabilities",

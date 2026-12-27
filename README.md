@@ -79,7 +79,8 @@ document per crate, and four for the Python package:
 - [training/ARCHITECTURE.md](training/ARCHITECTURE.md), with the networks,
   [training/LEARNING.md](training/LEARNING.md), with the learner,
 - [training/REPLAY.md](training/REPLAY.md), with starts and replay memories, and
-  [training/POPULATION.md](training/POPULATION.md), with the four agents and their generations.
+  [training/POPULATION.md](training/POPULATION.md), with the four agents and their generations,
+- [training/CHECKPOINTS.md](training/CHECKPOINTS.md), with checkpoints, recoveries, and forks.
 
 ## Playing against RinChess
 

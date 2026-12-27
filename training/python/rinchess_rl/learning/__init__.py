@@ -12,6 +12,7 @@ from rinchess_rl.learning.learner import (
     TransitionBatch,
     UpdateReport,
 )
+from rinchess_rl.learning.state import LearnerState
 from rinchess_rl.learning.targets import (
     NonfiniteError,
     legal_argmax,
@@ -26,6 +27,7 @@ from rinchess_rl.learning.transitions import (
     take_rows,
 )
 from rinchess_rl.model.validity import InvalidNetworkError
+from rinchess_rl.strict import StateError
 
 __all__ = [
     "Agent",
@@ -36,7 +38,9 @@ __all__ = [
     "Learner",
     "LearnerConfig",
     "LearnerInvalidError",
+    "LearnerState",
     "NonfiniteError",
+    "StateError",
     "TransitionBatch",
     "UpdateReport",
     "legal_argmax",

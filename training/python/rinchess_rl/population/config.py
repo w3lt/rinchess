@@ -3,7 +3,7 @@
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from enum import Enum
 from fractions import Fraction
 from math import isfinite
@@ -17,9 +17,10 @@ from rinchess_rl.model.config import ModelConfig, preset
 from rinchess_rl.population.budget import Budget
 from rinchess_rl.population.policy import SAMPLER_VERSION
 from rinchess_rl.population.variants import AGENTS, PILOT_VARIANTS, Variant
-from rinchess_rl.replay.identity import GameRules, Source, stream
+from rinchess_rl.replay.identity import STREAM_VERSION, GameRules, Source, stream
 from rinchess_rl.replay.memory import ReplayConfig
 from rinchess_rl.replay.starts import StartConfig
+from rinchess_rl.strict import NUMBER, StateError, dumps, items, record, table, versions
 
 POPULATION_VERSION = 1
 """The meaning of a configuration, of the seeds of all networks, and of the reports."""
@@ -28,6 +29,22 @@ POPULATION_RULES = GameRules(draw_policy="auto", max_plies=400, perspective="act
 """A game ends as soon as a draw can be claimed. ``PILOT_RULES`` of the replay memory differ."""
 EXPLICIT_RULES = GameRules(draw_policy="explicit", max_plies=400, perspective="actor", history=8)
 """A separate experiment in which claims are actions. Never mixed with the other rules."""
+
+_VERSIONS: Mapping[str, int] = MappingProxyType(
+    {"version": POPULATION_VERSION, "sampler": SAMPLER_VERSION, "streams": STREAM_VERSION}
+)
+_PLAIN_FIELDS = (
+    "run",
+    "seed",
+    "label",
+    "warmup",
+    "batch_size",
+    "slots",
+    "inference_batch",
+    "mateless_limit",
+)
+"""The fields of a configuration that are plain data already."""
+_START_NUMBERS = ("random_depth", "capture_depth", "capture_weight", "attempts")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -114,9 +131,107 @@ class PopulationConfig:
         found["sampler"] = SAMPLER_VERSION
         return {"version": POPULATION_VERSION, **found}
 
+    def to_record(self) -> dict[str, Any]:
+        """Return all choices as plain data from which ``from_record`` makes an equal object.
+
+        ``to_dict`` is for people: it leaves out what has no effect and writes fractions as text.
+        """
+        found = {name: getattr(self, name) for name in _PLAIN_FIELDS}
+        return found | {
+            **_VERSIONS,
+            "variants": {name: one.to_dict() for name, one in self.variants.items()},
+            "model": self.model.to_dict(),
+            "rules": asdict(self.rules),
+            "starts": {
+                **{name: getattr(self.starts, name) for name in _START_NUMBERS},
+                "quotas": {source.value: count for source, count in self.starts.quotas.items()},
+                "buckets": [list(one) for one in self.starts.buckets],
+            },
+            "replay": asdict(self.replay),
+            "learner": asdict(self.learner) | {"betas": list(self.learner.betas)},
+            "replay_ratio": {
+                "numerator": self.replay_ratio.numerator,
+                "denominator": self.replay_ratio.denominator,
+            },
+        }
+
+    @classmethod
+    def from_record(cls, value: Any) -> "PopulationConfig":
+        """Read the result of ``to_record``. Raises ``StateError`` for anything else."""
+        label = "the configuration"
+        kinds: dict[str, type] = {name: int for name in (*_PLAIN_FIELDS, *_VERSIONS)}
+        kinds |= {"run": str, "label": str}
+        parts = ("variants", "model", "rules", "starts", "replay", "learner", "replay_ratio")
+        found = record(value, label, **kinds, **dict.fromkeys(parts, dict))
+        versions(found, label, **_VERSIONS)
+        table(found["variants"], f"{label}: variants", dict)
+        ratio = record(found["replay_ratio"], "replay_ratio", numerator=int, denominator=int)
+        try:
+            config = cls(
+                **{name: found[name] for name in _PLAIN_FIELDS},
+                variants={name: Variant.from_dict(one) for name, one in found["variants"].items()},
+                model=ModelConfig.from_dict(_typed(ModelConfig(), found["model"], "model")),
+                rules=GameRules(**_typed(POPULATION_RULES, found["rules"], "rules")),
+                starts=_read_starts(found["starts"]),
+                replay=ReplayConfig(**_typed(ReplayConfig(), found["replay"], "replay")),
+                learner=_read_learner(found["learner"]),
+                replay_ratio=Fraction(ratio["numerator"], ratio["denominator"]),
+            )
+        except StateError:
+            raise
+        except (TypeError, ValueError, ArithmeticError) as error:
+            raise StateError(f"{label} is impossible: {error}") from None
+        if dumps(config.to_record()) != dumps(value):
+            raise StateError(f"{label} is not written in the usual way")
+        return config
+
+    def identity(self) -> str:
+        """Return the hash of ``to_record``, which names exactly these choices."""
+        return hashlib.sha256(dumps(self.to_record())).hexdigest()
+
     def digest(self) -> str:
-        """Return a short name for exactly these choices."""
+        """Return a short name for exactly these choices, for people."""
         return hashlib.sha256(to_json(self.to_dict()).encode()).hexdigest()[:16]
+
+
+def _typed(usual: Any, value: Any, label: str) -> dict[str, Any]:
+    """Return a record whose values have the types of those of an object with the usual ones.
+
+    Fields that are missing or unknown are a question for the constructor.
+    """
+    table(value, label, (int, float, str, bool, list, type(None)))
+    for one in fields(usual):
+        expected, found = getattr(usual, one.name), value.get(one.name)
+        kinds: tuple[type, ...] = (type(expected),)
+        if isinstance(expected, float):
+            kinds = NUMBER
+        elif isinstance(expected, str | tuple):
+            kinds = (str,) if isinstance(expected, str) else (list,)
+        elif expected is None:
+            kinds = (int, type(None))
+        if one.name in value and type(found) not in kinds:
+            raise StateError(f"{label}: {one.name} cannot be {found!r}"[:300])
+    return dict(value)
+
+
+def _read_starts(value: Any) -> StartConfig:
+    numbers = dict.fromkeys(_START_NUMBERS, int)
+    found = record(value, "starts", **numbers, quotas=dict, buckets=list)
+    quotas = table(found["quotas"], "quotas", int)
+    buckets = items(found["buckets"], "buckets", list)
+    if any(len(items(one, "a bucket", int)) != 3 for one in buckets):
+        raise StateError("a bucket needs three numbers")
+    return StartConfig(
+        **{name: found[name] for name in numbers},
+        quotas={Source(name): count for name, count in quotas.items()},
+        buckets=tuple((low, high, weight) for low, high, weight in buckets),
+    )
+
+
+def _read_learner(value: Any) -> LearnerConfig:
+    found = _typed(LearnerConfig(), value, "learner")
+    one, two = items(found.pop("betas", None), "betas", NUMBER)
+    return LearnerConfig(**found, betas=(one, two))
 
 
 def plain(value: Any) -> Any:

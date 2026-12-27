@@ -13,6 +13,17 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional
 
+from rinchess_rl.learning.state import (
+    LearnerState,
+    capture_network,
+    capture_optimizer,
+    check_network,
+    check_optimizer,
+    differences,
+    plain_options,
+    restore_network,
+    restore_optimizer,
+)
 from rinchess_rl.learning.targets import (
     NonfiniteError,
     negamax_targets,
@@ -20,6 +31,7 @@ from rinchess_rl.learning.targets import (
     select_values,
 )
 from rinchess_rl.model.validity import Mark, invalid_reason, mark_invalid, mark_valid, require_valid
+from rinchess_rl.strict import StateError
 
 
 class LearnerInvalidError(RuntimeError):
@@ -227,6 +239,54 @@ class Learner[Inputs]:
         """The network that follows slowly and provides values for targets."""
         self._require_valid()
         return self._target
+
+    def capture(self) -> LearnerState:
+        """Return a copy of everything that later updates depend on, on the CPU.
+
+        Raises ``StateError`` while gradients wait to be applied, because they are not a part of
+        it, and ``LearnerInvalidError`` if the state is unknown.
+        """
+        self._require_valid()
+        parameters = [*self._online.parameters(), *self._target.parameters()]
+        if self._pending is not None or any(one.grad is not None for one in parameters):
+            raise StateError("there are gradients that were not applied")
+        if any(one.requires_grad for one in self._target.parameters()):
+            raise StateError("the target network must not be trainable")
+        return LearnerState(
+            updates=self.updates,
+            online=capture_network(self._online),
+            target=capture_network(self._target),
+            optimizer=capture_optimizer(self.optimizer, self._trainable, self.updates),
+        )
+
+    def restore(self, state: LearnerState) -> None:
+        """Continue from the result of ``capture``. Only a new learner can do that.
+
+        Both networks get their own tensors. Raises ``StateError`` before anything changes if the
+        state does not fit. If the copy itself fails, the learner stays invalid.
+        """
+        self._require_valid()
+        if self.updates or self.optimizer.state or self._pending is not None:
+            raise StateError("only a new learner can be restored")
+        if type(state.updates) is not int or state.updates < 0:
+            raise StateError(f"there cannot be {state.updates!r} updates")
+        # Agents do not show their tensors while they are blocked, so this comes first.
+        online = check_network(self._online, state.online, "online network")
+        target = check_network(self._target, state.target, "target network")
+        # The rate of the last update is still in the group. The next one replaces it.
+        rate = self.config.learning_rate(max(state.updates, 1))
+        options = plain_options(self.optimizer.param_groups[0]) | {"lr": rate}
+        check_optimizer(state.optimizer, self.optimizer, self._trainable, state.updates, options)
+
+        self._block("restoring a state was not completed")
+        restore_network(self._online, online, state.online)
+        restore_network(self._target, target, state.target)
+        restore_optimizer(self.optimizer, state.optimizer)
+        self.updates = state.updates
+        self._release()
+        if wrong := differences(self.capture(), state):
+            self._block(f"the restored state differs: {wrong[:4]}")
+            raise StateError(f"the device did not keep the restored state: {wrong[:4]}")
 
     def update(self, batch: TransitionBatch[Inputs]) -> UpdateReport:
         """Learn from one batch."""

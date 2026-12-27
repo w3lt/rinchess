@@ -6,6 +6,7 @@
 /training/dist
 /training/results
 /training/population-*.json
+/training/checkpoint-*.json
 /training/python/rinchess_rl/_native*.so
 __pycache__
 .mypy_cache
