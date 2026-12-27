@@ -1,0 +1,506 @@
+"""Four learners that play each other, one complete generation at a time.
+
+    freeze and plan -> collect -> verify -> commit -> learn -> publish
+
+A generation is published as a whole or not at all. Replay memories and learners change in
+place while it runs, and nothing here can take that back. So whatever goes wrong between the
+first and the last step, also an interruption, ends the run: the state is unknown, the networks
+are marked, and only the report of the last completed generation remains.
+"""
+
+import copy
+import hashlib
+import itertools
+import json
+import time
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import torch
+from torch import Tensor, nn
+
+from rinchess_rl.learning.agent import Agent
+from rinchess_rl.learning.learner import Learner
+from rinchess_rl.model.inputs import ModelInputs
+from rinchess_rl.model.network import build_model
+from rinchess_rl.model.validity import Mark, mark_invalid
+from rinchess_rl.population.collect import (
+    Clock,
+    Collection,
+    CollectionError,
+    NetworkActor,
+    collect,
+    expected_games,
+    require_complete,
+)
+from rinchess_rl.population.config import PopulationConfig, to_json
+from rinchess_rl.population.probes import architecture_report, greedy_agreement, state_on_cpu
+from rinchess_rl.population.storage import ExportedAgent
+from rinchess_rl.population.telemetry import (
+    UpdateLog,
+    describe_decisions,
+    describe_play,
+    memory_report,
+    synchronizer,
+)
+from rinchess_rl.replay.episodes import PlannedGame, PlannedStart
+from rinchess_rl.replay.identity import GameId
+from rinchess_rl.replay.memory import ReplayMemory
+from rinchess_rl.replay.report import describe_starts
+from rinchess_rl.replay.starts import Planner, pair_games
+
+
+class PopulationInvalidError(RuntimeError):
+    """A generation was not completed. The run cannot go on, and nothing can be exported."""
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationReport:
+    """What a completed generation did. It never changes."""
+
+    generation: int
+    is_eligible: bool
+    """Whether every agent had enough insertions to learn."""
+    insertions: int
+    """New insertions of all agents together."""
+    steps: int
+    """Updates of each learner."""
+    carry: int
+    """What is left for the next generation, in units of ``Budget.units_per_row``."""
+    document: str
+    """All numbers as JSON."""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a new copy of all numbers."""
+        found: dict[str, Any] = json.loads(self.document)
+        return found
+
+
+@dataclass(frozen=True, slots=True)
+class Boundary:
+    """The state between two generations, apart from memories and networks."""
+
+    generation: int | None = None
+    """The last completed one."""
+    carry: int = 0
+    updates: int = 0
+    """Successful updates of each learner."""
+    first_eligible: int | None = None
+    eligible_insertions: int = 0
+    """Insertions of all agents in generations that paid for updates."""
+    mateless: int = 0
+    """Completed generations since the last one with a mate."""
+    first_mate: str | None = None
+    """The shortest mate of the first generation with any, by the name of its game."""
+    report: GenerationReport | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _State:
+    """Everything that is published at once, by one assignment."""
+
+    boundary: Boundary
+    replay: Mapping[str, Any]
+    """Counters and random numbers of all memories, see ``ReplayMemory.state``."""
+    problem: str | None = None
+    """Why nothing can go on, or ``None`` at a completed boundary."""
+
+
+class Population:
+    """Four agents, their learners, and their memories. Use it from one thread."""
+
+    def __init__(
+        self,
+        config: PopulationConfig,
+        device: torch.device | str = "cpu",
+        *,
+        workers: int | None = None,
+        probes: bool = True,
+    ) -> None:
+        """Create new networks. ``workers`` and ``probes`` never influence training."""
+        self._config = config
+        self.device = torch.device(device)
+        self._workers = workers
+        self._probes = probes
+        self._memory = ReplayMemory(
+            config.run,
+            tuple(config.variants),
+            config.rules,
+            seed=config.seed,
+            config=config.replay,
+            workers=workers,
+        )
+        self._planner = Planner(config.run, config.rules, seed=config.seed, config=config.starts)
+        seeds, models = config.initial_seeds(), config.models()
+        self._agents = {
+            name: Agent(build_model(models[name], seed=seeds[name])).to(self.device)
+            for name in config.variants
+        }
+        self._learners: dict[str, Learner[ModelInputs]] = {
+            name: Learner(agent, config.learner) for name, agent in self._agents.items()
+        }
+        self._modules = [
+            module
+            for learner in self._learners.values()
+            for network in (learner.online, learner.target)
+            for module in network.modules()
+        ]
+        self._digest = self._current_digest()
+        self._state = _State(Boundary(), self._memory.state())
+        require_separate(self._learners)
+
+    @property
+    def config(self) -> PopulationConfig:
+        """All choices. They cannot change."""
+        return self._config
+
+    @property
+    def boundary(self) -> Boundary:
+        """The last completed generation. It stays readable whatever happens later."""
+        return self._state.boundary
+
+    @property
+    def problem(self) -> str | None:
+        """Why the run cannot go on, or ``None``."""
+        return self._state.problem
+
+    @property
+    def memory(self) -> ReplayMemory:
+        """The memories of all agents. Raises ``PopulationInvalidError`` during a generation.
+
+        Whoever draws from them breaks the run, which is noticed in the next generation.
+        """
+        self._require_boundary()
+        return self._memory
+
+    def learner(self, name: str) -> Learner[ModelInputs]:
+        """Return a learner. Raises ``PopulationInvalidError`` during a generation.
+
+        Whoever updates it breaks the run, which is noticed in the next generation.
+        """
+        self._require_boundary()
+        return self._learners[name]
+
+    def exported(self, name: str) -> ExportedAgent:
+        """Return an independent copy of an agent on the CPU, for ``save_exported``."""
+        boundary = self._require_boundary()
+        self._require_equal_updates(boundary.updates)
+        agent = copy.deepcopy(self._agents[name]).cpu().eval().requires_grad_(False)
+        variant = self._config.variants[name]
+        return ExportedAgent(name, variant, agent, boundary.generation, boundary.updates)
+
+    def run_generation(self, *, order: Sequence[str] | None = None) -> GenerationReport:
+        """Play, commit, and learn, and return the report of the completed generation.
+
+        ``order`` is that of the learners and changes no result apart from times. If anything
+        fails or is interrupted, the error is raised, and every later use of this object raises
+        ``PopulationInvalidError``.
+        """
+        before = self._require_boundary()
+        order = tuple(self._learners if order is None else order)
+        if sorted(order) != sorted(self._learners):
+            raise ValueError(f"the order must contain every learner once, not {order}")
+        try:
+            self._state = _State(before, self._state.replay, "a generation is running")
+            after = self._generate(before, order)
+            assert after.report is not None
+            replay = self._memory.state()
+            self._state = _State(after, replay)  # Everything at once, and only now.
+        except BaseException as error:
+            # An interruption right after the last assignment finds a completed generation.
+            if self._state.boundary is before:
+                self._invalidate(f"a generation was not completed: {type(error).__name__}: {error}")
+            raise
+        return after.report
+
+    def _require_boundary(self) -> Boundary:
+        if self._state.problem is not None:
+            raise PopulationInvalidError(f"this run cannot be used: {self._state.problem}")
+        return self._state.boundary
+
+    def _invalidate(self, reason: str) -> None:
+        self._state = _State(self._state.boundary, self._state.replay, reason)
+        mark_invalid(self._modules, Mark(reason))
+
+    def _current_digest(self) -> str:
+        """Describe what the parts really use, because some of them could be exchanged."""
+        parts = {
+            "config": self._config.to_dict(),
+            "memory": [getattr(self._memory, key) for key in ("run", "seed", "rules", "config")],
+            "planner": [getattr(self._planner, key) for key in ("run", "seed", "rules", "config")],
+            "learners": {name: one.config for name, one in self._learners.items()},
+            "networks": {name: one.network.config.to_dict() for name, one in self._agents.items()},
+            "policies": {name: one.policy.to_dict() for name, one in self._agents.items()},
+        }
+        return hashlib.sha256(to_json(parts).encode()).hexdigest()
+
+    def _require_equal_updates(self, expected: int) -> None:
+        counts = {name: learner.updates for name, learner in self._learners.items()}
+        if set(counts.values()) != {expected}:
+            raise RuntimeError(f"every learner should have {expected} updates: {counts}")
+
+    def _generate(self, before: Boundary, order: Sequence[str]) -> Boundary:
+        begin = time.perf_counter()
+        clock = Clock(synchronizer(self.device))
+        generation = 0 if before.generation is None else before.generation + 1
+        if self._current_digest() != self._digest:
+            raise RuntimeError("the configuration of a part was changed during the run")
+        if self._memory.state() != self._state.replay:
+            raise RuntimeError("a memory was used between two generations")
+        self._require_equal_updates(before.updates)
+        require_separate(self._learners)
+
+        with clock.phase("planning"):
+            starts, planned = self._plan(generation)
+            expected = expected_games(pair_games(starts))
+        collection = self._collect(expected, before.updates, clock)
+        with clock.phase("verification and commit"):
+            require_complete(expected, collection.episodes)
+            episodes = sorted(collection.episodes, key=lambda episode: episode.id)
+            new = self._commit(generation, collection)
+        play = describe_play(collection, episodes)
+
+        totals = {name: self._memory.tiers(name).insertions for name in self._learners}
+        is_eligible = min(totals.values()) >= self._config.warmup
+        insertions = sum(new.values())
+        steps, carry = 0, before.carry
+        if is_eligible:
+            steps, carry = self._config.budget.spend(before.carry, insertions)
+        logs = {name: self._learn(name, steps, clock) for name in order}
+        self._require_equal_updates(before.updates + steps)
+
+        with clock.phase("probes"):
+            probes = self._probe() if self._probes else None
+        first = before.first_eligible
+        if is_eligible and first is None:
+            first = generation
+        mateless = 0 if play["shortest_mate"] else before.mateless + 1
+        first_mate = before.first_mate
+        if first_mate is None and play["shortest_mate"]:
+            first_mate = play["shortest_mate"]["game"]
+        is_warning = mateless >= self._config.mateless_limit
+        seconds = time.perf_counter() - begin
+        budget = self._config.budget
+        document = {
+            "run": self._config.run,
+            "label": self._config.label,
+            "configuration": self._config.digest(),
+            "generation": generation,
+            "starts": planned,
+            "games": play,
+            "agents": {
+                name: {
+                    "variant": self._config.variants[name].name,
+                    "updates_before": before.updates,
+                    "updates_after": before.updates + steps,
+                    "appearances": _appearances(expected, name),
+                    "policy": describe_decisions(
+                        collection.decisions[name],
+                        self._config.variants[name].schedule.at(before.updates),
+                    ),
+                    "insertions": new[name],
+                    "memory": self._memory.stats().agents[name],
+                    "learning": logs[name],
+                    "samples_per_insertion": steps * budget.batch_size / new[name],
+                }
+                for name in self._learners
+            },
+            "budget": {
+                "is_eligible": is_eligible,
+                "first_eligible_generation": first,
+                "warmup": self._config.warmup,
+                "cumulative_insertions": totals,
+                "new_insertions": new,
+                "all_new_insertions": insertions,
+                "replay_ratio": budget.replay_ratio,
+                "batch_size": budget.batch_size,
+                "carry_in": before.carry,
+                "carry_out": carry,
+                "carry_units_per_row": budget.units_per_row,
+                "carry_out_rows_per_learner": budget.rows(carry),
+                "scheduled_steps_per_learner": steps,
+                "completed_steps_per_learner": self._learners[order[0]].updates - before.updates,
+            },
+            "probes": probes,
+            "generations_without_mate": mateless,
+            "first_mate_of_the_run": first_mate,
+            "warnings": [f"no mate in {mateless} generations in a row"] if is_warning else [],
+            "seconds": {**clock.seconds, "all": seconds},
+            "plies_per_second_of_collection": play["plies"]
+            / sum(clock.seconds[name] for name in ("inference", "sampling", "environment")),
+            "memory": memory_report(self.device),
+        }
+        report = GenerationReport(
+            generation, is_eligible, insertions, steps, carry, to_json(document)
+        )
+        return Boundary(
+            generation=generation,
+            carry=carry,
+            updates=before.updates + steps,
+            first_eligible=first,
+            eligible_insertions=before.eligible_insertions + insertions * is_eligible,
+            mateless=mateless,
+            first_mate=first_mate,
+            report=report,
+        )
+
+    def _plan(self, generation: int) -> tuple[list[PlannedStart], Any]:
+        """Plan all pairs from the same view, and check that nothing is missing."""
+        view = self._memory.freeze(generation)
+        try:
+            starts = [
+                start
+                for pair in self._memory.pairs
+                for start in self._planner.plan(pair, generation, view)
+            ]
+            planned = describe_starts(starts, view)
+        finally:
+            view.release()
+        quotas = {source: count for source, count in self._config.starts.quotas.items() if count}
+        for pair in self._memory.pairs:
+            own = [start for start in starts if start.pair == pair]
+            if (
+                Counter(start.requested for start in own) != quotas
+                or [start.ordinal for start in own] != list(range(len(own)))
+                or any(start.generation != generation for start in own)
+            ):
+                raise CollectionError(f"the plan for {pair} does not have the starts {quotas}")
+        return starts, planned
+
+    def _collect(
+        self, expected: Mapping[GameId, PlannedGame], updates: int, clock: Clock
+    ) -> Collection:
+        """Play with copies of the online networks, and check that nothing has learned."""
+        with clock.phase("snapshots"):
+            live = self._fingerprints()
+            snapshots = {
+                name: copy.deepcopy(agent).eval().requires_grad_(False)
+                for name, agent in self._agents.items()
+            }
+            frozen = {name: fingerprint(agent) for name, agent in snapshots.items()}
+            if any(frozen[name] != live[name][0] for name in frozen):
+                raise RuntimeError("a snapshot differs from its learner")
+        variants = self._config.variants
+        found = collect(
+            list(expected.values()),
+            {
+                name: NetworkActor(agent, self._config.rules.perspective)
+                for name, agent in snapshots.items()
+            },
+            {name: variant.schedule.at(updates) for name, variant in variants.items()},
+            self._config.rules,
+            seed=self._config.seed,
+            slots=self._config.slots,
+            inference_batch=self._config.inference_batch,
+            workers=self._workers,
+            clock=clock,
+        )
+        with clock.phase("snapshots"):
+            if frozen != {name: fingerprint(agent) for name, agent in snapshots.items()}:
+                raise RuntimeError("a snapshot was changed while it played")
+            if live != self._fingerprints():
+                raise RuntimeError("a learner was changed while its snapshot played")
+        return found
+
+    def _fingerprints(self) -> dict[str, tuple[str, str]]:
+        return {
+            name: (fingerprint(learner.online), fingerprint(learner.target))
+            for name, learner in self._learners.items()
+        }
+
+    def _commit(self, generation: int, collection: Collection) -> dict[str, int]:
+        """Add the verified games, and return the new insertions of each agent."""
+        old = {name: self._memory.tiers(name).insertions for name in self._learners}
+        expected = dict.fromkeys(self._learners, 0)
+        for episode in collection.episodes:
+            for name in episode.id.pair:
+                expected[name] += episode.plies
+        report = self._memory.commit(generation, collection.episodes)
+        new = {name: self._memory.tiers(name).insertions - old[name] for name in self._learners}
+        if new != expected or sum(new.values()) != 2 * report.plies:
+            raise RuntimeError(f"the memories have {new} new rows instead of {expected}")
+        chosen = sum(sum(one.colors.values()) for one in collection.decisions.values())
+        if chosen != report.plies:
+            raise RuntimeError(f"the agents chose {chosen} actions in {report.plies} plies")
+        return new
+
+    def _learn(self, name: str, steps: int, clock: Clock) -> dict[str, Any]:
+        """Perform updates of one learner with rows of its own memory."""
+        learner, agent = self._learners[name], self._agents[name]
+        log = UpdateLog(learner.config.gradient_limit)
+        rows: Counter[tuple[int, int]] = Counter()
+        sources: Counter[str] = Counter()
+        recent = 0
+        for _ in range(steps):
+            with clock.phase("replay to ready inputs"):
+                draws = self._memory.draw(name, self._config.batch_size)
+                try:
+                    transitions = self._memory.materialize(draws)
+                    # No commit happens here, so the identity of an object names a game.
+                    rows.update((id(episode), ply) for episode, ply in draws.rows)
+                    sources.update(episode.start.realized.value for episode, _ in draws.rows)
+                    recent += int(draws.is_recent.sum())
+                finally:
+                    draws.release()
+                batch = transitions.encode(agent)
+            with clock.phase("learning"):
+                report = learner.update(batch)
+                log.add(report, live=int((~transitions.terminated).sum()))
+        drawn = sum(rows.values())
+        return log.summary() | {
+            "samples": drawn,
+            "samples_recent": recent,
+            "samples_historical": drawn - recent,
+            "samples_by_source": dict(sorted(sources.items())),
+            "different_rows": len(rows),
+            "most_reused": max(rows.values(), default=0),
+        }
+
+    def _probe(self) -> dict[str, Any]:
+        base = self._config.model
+        return {
+            "architecture": {
+                name: architecture_report(agent, base) for name, agent in self._agents.items()
+            },
+            "greedy": greedy_agreement(self._agents, ("alpha", "delta")),
+        }
+
+
+def _appearances(expected: Mapping[GameId, PlannedGame], name: str) -> dict[str, int]:
+    return {
+        "white": sum(game.white == name for game in expected),
+        "black": sum(game.black == name for game in expected),
+    }
+
+
+def fingerprint(network: nn.Module) -> str:
+    """Return a hash of all parameters and buffers, bit for bit."""
+    found = hashlib.sha256()
+    for name, tensor in state_on_cpu(network).items():
+        found.update(f"{name} {tensor.dtype} {tuple(tensor.shape)}".encode())
+        found.update(tensor.numpy().tobytes())
+    return found.hexdigest()
+
+
+def require_separate(learners: Mapping[str, Learner[ModelInputs]]) -> None:
+    """Raise ``RuntimeError`` if two networks or optimizers share the memory of a tensor."""
+    owners: dict[int, str] = {}
+    for name, learner in learners.items():
+        moments = [
+            value
+            for state in learner.optimizer.state.values()
+            for value in state.values()
+            if isinstance(value, Tensor)
+        ]
+        groups: dict[str, list[Tensor]] = {"moments": moments}
+        for kind, network in (("online", learner.online), ("target", learner.target)):
+            groups[kind] = [*network.parameters(), *network.buffers()]
+            groups[kind] += [p.grad for p in network.parameters() if p.grad is not None]
+        for kind, tensor in itertools.chain.from_iterable(
+            zip(itertools.repeat(kind), tensors, strict=False) for kind, tensors in groups.items()
+        ):
+            place = tensor.untyped_storage().data_ptr()
+            if place and owners.setdefault(place, f"{name} {kind}") != f"{name} {kind}":
+                raise RuntimeError(f"{name} {kind} shares memory with {owners[place]}")

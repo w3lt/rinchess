@@ -9,6 +9,8 @@ from torch import Tensor, nn
 from torch.nn import functional
 from torch.utils.checkpoint import checkpoint
 
+from rinchess_rl.model.sparse import attend_sparsely
+
 
 class ResidualLinear(nn.Linear):
     """The last layer of a residual branch, which starts smaller in deeper networks."""
@@ -107,10 +109,16 @@ class Source(nn.Module):
 class Read(nn.Module):
     """Attention from normalized queries to one kind of tokens, without an output layer."""
 
-    def __init__(self, query_width: int, source_width: int, inner: int, heads: int) -> None:
-        """Create projections to ``inner`` for all heads together."""
+    def __init__(
+        self, query_width: int, source_width: int, inner: int, heads: int, is_sparse: bool = False
+    ) -> None:
+        """Create projections to ``inner`` for all heads together.
+
+        ``is_sparse`` weighs the tokens with ``entmax15`` and changes no parameter.
+        """
         super().__init__()
         self.heads = heads
+        self.is_sparse = is_sparse
         self.query = nn.Linear(query_width, inner)
         self.source = Source(source_width, inner, heads)
 
@@ -122,9 +130,13 @@ class Read(nn.Module):
         bias: Tensor | None = None,
     ) -> Tensor:
         """Return ``[B, N, inner]``. ``mask`` is ``[B, keys]`` and true for tokens that exist."""
+        heads = split_heads(self.query(query), self.heads)
+        if self.is_sparse:
+            if mask is not None:
+                raise ValueError("sparse attention is only defined if all tokens exist")
+            return join_heads(attend_sparsely(heads, *source, bias))
         allowed = None if mask is None else mask[:, None, None, :]
-        found = attend(split_heads(self.query(query), self.heads), *source, allowed, bias)
-        return join_heads(found)
+        return join_heads(attend(heads, *source, allowed, bias))
 
     def forward(
         self, query: Tensor, tokens: Tensor, mask: Tensor | None, bias: Tensor | None = None
@@ -137,12 +149,18 @@ class CrossAttention(nn.Module):
     """A residual branch: normalize, read one kind of tokens, and project back."""
 
     def __init__(
-        self, query_width: int, source_width: int, inner: int, heads: int, depth: int
+        self,
+        query_width: int,
+        source_width: int,
+        inner: int,
+        heads: int,
+        depth: int,
+        is_sparse: bool = False,
     ) -> None:
         """Create the branch without the addition."""
         super().__init__()
         self.norm = nn.LayerNorm(query_width)
-        self.attention = Read(query_width, source_width, inner, heads)
+        self.attention = Read(query_width, source_width, inner, heads, is_sparse)
         self.output = ResidualLinear(inner, query_width, depth)
 
     def forward(

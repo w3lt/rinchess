@@ -128,6 +128,15 @@ with independent `a` and `b`. The softmax returns the same for one or for five e
 attackers; the gated sum grows with the root of their number. Both are zero without any
 allowed piece. `allowed` counts the pieces that the head may see.
 
+Two options replace one formula each, without any new parameter. They are off everywhere but in two
+agents of [the population](POPULATION.md), which explains them:
+
+- `gated_sum="plain"` leaves out the divisor of the gated sum,
+- `inspection="entmax15"` uses Entmax-1.5 instead of the softmax where pieces read squares.
+
+`to_dict` leaves both out if they are off, so files of earlier versions and of networks without
+them are the same, and earlier versions refuse files of networks that need them.
+
 ## Actions
 
 An action is the final token of the moving piece, of its source and its destination, and

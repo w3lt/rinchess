@@ -123,7 +123,8 @@ class RelationalBlock(nn.Module):
         self.influence = Influence(config)
         self.square_feed = FeedForward(square, config.expansion, depth)
 
-        self.inspection = CrossAttention(width, square, width, heads, depth)
+        is_sparse = config.inspection == "entmax15"
+        self.inspection = CrossAttention(width, square, width, heads, depth, is_sparse)
         self.inspection_bias = nn.Linear(channels, heads, bias=False) if explicit else None
 
         self.read = GlobalUpdate(config, sources)

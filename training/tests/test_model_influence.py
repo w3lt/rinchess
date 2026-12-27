@@ -1,5 +1,6 @@
 """How pieces influence squares, and how the global tokens feed back."""
 
+import math
 from typing import Any
 
 import pytest
@@ -7,7 +8,9 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from model_cases import SQUARE, ordinary  # noqa: E402
+from mutants import mutant  # noqa: E402
 from rinchess_rl.model import ModelConfig, build_model, parameter_count, prepare, preset  # noqa: E402
+from rinchess_rl.model import influence as influence_module  # noqa: E402
 from rinchess_rl.model.influence import Influence, gated_sum, side_masks  # noqa: E402
 from rinchess_rl.model.layers import attend, initialize  # noqa: E402
 
@@ -68,6 +71,89 @@ def test_a_gated_sum_knows_the_number_of_pieces() -> None:
         # The softmax returns the same for any number of equal pieces.
         softmax = attend(torch.ones(1, 1, 3, 2), value, value, mask)
         torch.testing.assert_close(softmax, torch.full((1, 1, 3, 2), float(count > 0)))
+
+
+def by_hand(logits: Any, value: Any, mask: Any, is_scaled: bool) -> Any:
+    """Add gated values one after another, in FP64."""
+    found = torch.zeros(*logits.shape[:3], value.shape[3], dtype=torch.float64)
+    for b, h, j in torch.cartesian_prod(*map(torch.arange, logits.shape[:3])).tolist():
+        visible = [i for i in range(logits.shape[3]) if mask[b, 0, 0, i]]
+        for i in visible:
+            gate = 1 / (1 + math.exp(-logits[b, h, j, i].item()))
+            found[b, h, j] += gate * value[b, h, i].double()
+        if is_scaled:
+            found[b, h, j] /= max(1, len(visible)) ** 0.5
+    return found
+
+
+def counted(pieces: int = 17) -> tuple[Any, Any, Any]:
+    """Return logits, values, and a mask with 0, 1, 4, and 16 visible pieces on four boards."""
+    generator = torch.Generator().manual_seed(4)
+    logits = torch.randn(4, 3, 5, pieces, generator=generator)
+    value = torch.randn(4, 3, pieces, 2, generator=generator)
+    count = torch.tensor([0, 1, 4, 16])
+    order = torch.argsort(torch.rand(4, pieces, generator=generator), dim=1)
+    return logits, value, (order < count[:, None])[:, None, None]
+
+
+@pytest.mark.parametrize("is_scaled", [True, False])
+def test_both_gated_sums_agree_with_their_definition(is_scaled: bool) -> None:
+    logits, value, mask = counted()
+    found = gated_sum(logits, value, mask, is_scaled)
+    expected = by_hand(logits, value, mask, is_scaled)
+    torch.testing.assert_close(found.double(), expected, rtol=1e-5, atol=1e-6)
+
+
+def test_a_plain_sum_only_lacks_the_divisor() -> None:
+    logits, value, mask = counted()
+    scaled, plain = (gated_sum(logits, value, mask, one) for one in (True, False))
+    assert not plain[0].any()
+    for board, factor in ((1, 1), (2, 2), (3, 4)):  # Of 1, 4, and 16 pieces.
+        torch.testing.assert_close(plain[board], factor * scaled[board])
+    ungated = mask.float() @ value
+    assert not torch.allclose(plain[3], ungated[3].expand_as(plain[3]))
+
+
+def test_hidden_pieces_get_no_gradient_from_a_plain_sum() -> None:
+    logits, value, mask = counted()
+    logits.requires_grad_()
+    value.requires_grad_()
+    gated_sum(logits, value, mask, is_scaled=False).square().sum().backward()  # type: ignore[no-untyped-call]
+    assert logits.grad is not None
+    assert value.grad is not None
+    visible = mask.expand_as(logits)
+    assert not logits.grad[~visible].any()
+    assert logits.grad[visible].all()
+    assert not value.grad[~mask[:, :, 0].expand(-1, 3, -1)].any()
+    assert value.grad.isfinite().all()
+
+
+def test_a_plain_sum_changes_only_the_gated_part_of_each_side() -> None:
+    codes = torch.tensor([[1, 6, 1, 1, 7, 12, 0], [1, 6, 0, 0, 0, 0, 0], [0] * 7])
+    generator = torch.Generator().manual_seed(5)
+    squares = torch.randn(3, 64, 32, generator=generator)
+    pieces = torch.randn(3, 7, 64, generator=generator)
+    relations = torch.randn(3, 7, 64, 18, generator=generator)
+    groups = side_masks(codes, codes > 0)
+    usual, plain = created(), created(DIRECT.replace(gated_sum="plain"))
+    assert parameter_count(usual) == parameter_count(plain)
+    (mean, scaled), (same, total) = (
+        one.parts(squares, pieces, groups, relations) for one in (usual, plain)
+    )
+    assert torch.equal(mean, same)
+    # Four heads see all pieces, two the own, and two the opposing ones.
+    seen = torch.tensor([[6] * 4 + [4] * 2 + [2] * 2, [2] * 4 + [2] * 2 + [0] * 2, [0] * 8])
+    torch.testing.assert_close(total, scaled * seen[:, :, None, None].clamp(min=1).sqrt())
+    assert not total[1, 6:].any()
+    assert not total[2].any()
+
+
+def test_a_plain_sum_without_gates_is_found() -> None:
+    logits, value, mask = counted()
+    wrong = mutant(influence_module, "(logits.sigmoid() * mask)", "mask.to(value.dtype)")
+    found = wrong.gated_sum(logits, value, mask, False)
+    expected = by_hand(logits, value, mask, is_scaled=False)
+    assert (found - expected).abs().max() > 0.1
 
 
 def test_sides_come_from_the_codes() -> None:

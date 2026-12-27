@@ -9,7 +9,7 @@ TRAINING = Path(__file__).parent.parent
 README = TRAINING / "README.md"
 EXAMPLES = [
     example
-    for path in (README, TRAINING / "REPLAY.md")
+    for path in (README, TRAINING / "REPLAY.md", TRAINING / "POPULATION.md")
     for example in re.findall(r"^```python\n(.*?)^```$", path.read_text(), re.MULTILINE | re.DOTALL)
 ]
 
@@ -22,7 +22,7 @@ def test_there_are_examples() -> None:
 def test_example(
     example: str, dataset_directory: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if re.search(r"import torch|rinchess_rl\.(model|learning|replay)", example):
+    if re.search(r"import torch|rinchess_rl\.(model|learning|replay|population)", example):
         pytest.importorskip("torch")
     # The examples refer to a dataset with the name from the instructions.
     (tmp_path / "datasets").mkdir()

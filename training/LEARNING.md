@@ -6,7 +6,7 @@ the order of an update, and what happens when a number breaks. The networks are 
 [the contract](../crates/rinchess-rl/ARCHITECTURE.md).
 
 This is phase IV-C.1. [REPLAY.md](REPLAY.md) describes the memory that provides transitions.
-There is no exploration, no population, and no training run. **No network was trained to play chess.**
+[POPULATION.md](POPULATION.md) describes who plays and explores. **No network was trained to play chess.**
 
 | Module | Responsibility |
 |---|---|
