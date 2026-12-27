@@ -1,0 +1,366 @@
+"""A run whose every completed generation is on disk before the next one begins."""
+
+from __future__ import annotations
+
+import secrets
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
+from pathlib import Path
+from types import TracebackType
+from typing import Any, Self
+
+import torch
+
+from rinchess_rl.checkpoint.bundle import Draft, file_infos, read_manifest
+from rinchess_rl.checkpoint.control import Control, Fixture
+from rinchess_rl.checkpoint.environment import compare_environments, describe_environment
+from rinchess_rl.checkpoint.exports import draft_export
+from rinchess_rl.checkpoint.files import FileInfo
+from rinchess_rl.checkpoint.randomness import UnsupportedError, capture_random, restore_random
+from rinchess_rl.checkpoint.records import Commit, Reference
+from rinchess_rl.checkpoint.retention import RECOVERY, is_historical, is_milestone
+from rinchess_rl.checkpoint.snapshot import (
+    Snapshot,
+    draft_snapshot,
+    read_snapshot,
+    snapshot_differences,
+)
+from rinchess_rl.checkpoint.store import Published, RunStore, new_id
+from rinchess_rl.population.config import PopulationConfig
+from rinchess_rl.population.runner import Population
+from rinchess_rl.population.state import Boundary, GenerationReport, games_per_generation
+from rinchess_rl.population.variants import VARIANTS
+from rinchess_rl.strict import StateError, record, versions
+
+RUN_FORMAT = "rinchess-run"
+RUN_VERSION = 1
+
+type Schedule = Callable[[int, str], Iterable[Fixture]]
+"""Returns the work that a new boundary needs, from its completed count and its snapshot."""
+
+
+def new_branch() -> str:
+    """Return a name for one directory of a run."""
+    return f"b{secrets.token_hex(6)}"
+
+
+def identity_document(
+    config: PopulationConfig, kind: str, *, receipt: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Return the content of ``run.json``."""
+    return {
+        "format": RUN_FORMAT,
+        "version": RUN_VERSION,
+        "run": config.run,
+        "branch": new_branch(),
+        "kind": kind,
+        "configuration": config.to_record(),
+        "configuration_sha256": config.identity(),
+        "receipt": receipt,
+    }
+
+
+def check_identity(document: dict[str, Any]) -> PopulationConfig:
+    """Return the configuration of a run. Raises ``StateError``."""
+    label = "run.json"
+    record(
+        document,
+        label,
+        **dict.fromkeys(("format", "run", "branch", "kind", "configuration_sha256"), str),
+        version=int,
+        configuration=dict,
+        receipt=(dict, type(None)),
+    )
+    versions(document, label, format=RUN_FORMAT, version=RUN_VERSION)
+    config = PopulationConfig.from_record(document["configuration"])
+    if (config.run, config.identity()) != (document["run"], document["configuration_sha256"]):
+        raise StateError("run.json contradicts itself")
+    return config
+
+
+def checked_draft(name: str, snapshot: Snapshot, parent: Commit | None) -> Draft:
+    """Return a draft that is compared, after it was written, with what it was made from."""
+    names = None
+    if parent is not None:
+        names = {"commit": parent.id, "snapshot": parent.snapshot.id}
+
+    def check(directory: Path, reference: Reference) -> None:
+        if wrong := snapshot_differences(read_snapshot(directory, reference), snapshot):
+            raise StateError(f"the snapshot is not what was captured: {wrong[:4]}")
+
+    return replace(draft_snapshot(name, snapshot, names), check=check)
+
+
+@dataclass(frozen=True, slots=True)
+class Completed:
+    """A generation that is durable."""
+
+    report: GenerationReport
+    published: Published
+
+
+class ManagedRun:
+    """The only writer of a run, with its population in memory. Use it as a context manager.
+
+    Anything that is not published is lost with this object, on purpose. After a failure, it
+    refuses everything, and ``resume`` begins with what is on the disk.
+    """
+
+    def __init__(
+        self,
+        store: RunStore,
+        population: Population,
+        device: torch.device,
+        environment: Callable[[], dict[str, Any]],
+        schedule: Schedule | None,
+        notes: Iterable[str] = (),
+    ) -> None:
+        """Use ``create`` or ``resume`` instead."""
+        self.store = store
+        self.notes = tuple(notes)
+        """What is different from the process that made the last snapshot, or what failed."""
+        self._population = population
+        self._device = device
+        self._environment = environment
+        self._schedule = schedule
+        self._first_environment = environment()
+
+    @classmethod
+    def create(
+        cls,
+        directory: Path,
+        config: PopulationConfig,
+        device: torch.device | str = "cpu",
+        *,
+        workers: int | None = None,
+        probes: bool = True,
+        is_strict: bool = False,
+        schedule: Schedule | None = None,
+        **options: Any,
+    ) -> Self:
+        """Begin a new run in an empty place, and publish it before anything is played."""
+        device = torch.device(device)
+        if unknown := [n for n, one in config.variants.items() if one not in VARIANTS.values()]:
+            raise StateError(f"{unknown} have variants that no export could name")
+
+        def environment() -> dict[str, Any]:
+            return describe_environment(device, workers, has_probes=probes, is_strict=is_strict)
+
+        _require_profile(environment(), environment(), is_strict=is_strict)
+        store = RunStore.create(directory, identity_document(config, "new"), **options)
+        try:
+            population = Population(config, device, workers=workers, probes=probes)
+            run = cls(store, population, device, environment, schedule)
+            run._publish_boundary("new", {"reason": "a new run"}, Control())
+        except BaseException:
+            store.close()
+            raise
+        return run
+
+    @classmethod
+    def resume(
+        cls,
+        directory: Path,
+        device: torch.device | str = "cpu",
+        *,
+        workers: int | None = None,
+        probes: bool | None = None,
+        schedule: Schedule | None = None,
+        **options: Any,
+    ) -> Self:
+        """Go on with what ``HEAD`` names, or raise an exception and change no random numbers.
+
+        Nothing older is ever chosen automatically. ``survey`` lists what else there is.
+        """
+        device = torch.device(device)
+        store = RunStore.open(directory, **options)
+        try:
+            head = store.head
+            config = check_identity(store.identity)
+            snapshot = read_snapshot(store.snapshot(head.snapshot), head.snapshot)
+            _require_same_run(head, config, snapshot)
+            saved = snapshot.environment
+            is_strict = saved["is_strict"]
+            has_probes = saved["has_probes"] if probes is None else probes
+
+            def environment() -> dict[str, Any]:
+                return describe_environment(
+                    device, workers, has_probes=has_probes, is_strict=is_strict
+                )
+
+            notes = _require_profile(saved, environment(), is_strict=is_strict)
+            population = Population.restored(
+                snapshot.state, device, workers=workers, probes=has_probes
+            )
+            warnings = store.tidy()
+            run = cls(store, population, device, environment, schedule, (*notes, *warnings))
+            restore_random(snapshot.randomness, device)  # Nothing may come after this.
+        except BaseException:
+            store.close()
+            raise
+        return run
+
+    # Looking
+
+    @property
+    def config(self) -> PopulationConfig:
+        """What the run does."""
+        return self._population.config
+
+    @property
+    def boundary(self) -> Boundary:
+        """The last boundary in memory, which is the published one unless something failed."""
+        return self._population.boundary
+
+    @property
+    def population(self) -> Population:
+        """The population, to look at. Whoever changes it ends the run."""
+        return self._population
+
+    @property
+    def completed(self) -> int:
+        """The number of published generations, which is also the number of the next one."""
+        return self.store.head.completed
+
+    @property
+    def control(self) -> Control:
+        """What is pending, and whether the run was stopped."""
+        return self.store.head.control
+
+    # Going on
+
+    def run_generation(self) -> Completed:
+        """Play and learn once, and return after that is durable.
+
+        Raises ``ControlError`` while work is pending or after a decision to stop.
+        """
+        self.store.require_writer()
+        self.control.require_ready()
+        if self.boundary.completed != self.completed:
+            raise StateError("the population in memory is not the published one")
+        try:
+            report = self._population.run_generation()
+            name = f"{self.store.branch}/generation/{report.generation}"
+            content = {"report": {"document": report.document}}
+            published = self._publish_boundary("generation", content, self.control, name)
+        except BaseException as error:
+            # Also an interruption between both, when only the memory has the new generation.
+            self._population.abandon(f"it was not published: {type(error).__name__}: {error}")
+            raise
+        return Completed(report, published)
+
+    def _publish_boundary(
+        self, kind: str, content: dict[str, Any], control: Control, event_id: str | None = None
+    ) -> Published:
+        environment = self._environment()
+        strict = environment["is_strict"]
+        _require_profile(self._first_environment, environment, is_strict=strict)
+        state = self._population.capture()
+        snapshot = Snapshot(state, capture_random(self._device), environment)
+        completed = state.boundary.completed
+        parent = self.store.head if self.store.history else None
+        draft = checked_draft(new_id("s", completed), snapshot, parent)
+        if self._schedule is not None and completed:
+            work = tuple(self._schedule(completed, draft.id))
+            if any(one.snapshot != draft.id for one in work):
+                raise StateError("scheduled work must be about the new snapshot")
+            control = control.scheduled(work)
+        export = None
+        if is_historical(completed):
+            receipt = self.store.identity["receipt"] or {}
+            export = draft_export(
+                new_id("e", completed),
+                self._population,
+                draft.id,
+                self.store.branch,
+                state.ancestry,
+                receipt.get("overrides", {}),
+            )
+        return self.store.publish(
+            kind=kind,
+            event_id=event_id or f"{self.store.branch}/{kind}",
+            content=content,
+            control=control,
+            completed=completed,
+            snapshot=draft,
+            export=export,
+        )
+
+    def record_result(
+        self, fixture: Fixture, content: Any, *, stop: str | None = None
+    ) -> Published | None:
+        """Publish a result, see ``RunStore.record_result``."""
+        return self.store.record_result(fixture, content, stop=stop)
+
+    # Space
+
+    def projected_bytes(self, generations: int) -> int:
+        """Return an upper estimate of what more generations add to the directory at most.
+
+        It contains one more complete copy, which exists while a snapshot is written.
+        """
+        infos = self._sizes()
+        learners = sum(one.bytes for one in infos if one.path.startswith("learner"))
+        others = sum(one.bytes for one in infos) - learners
+        network = 4 * sum(
+            one.numel()
+            for name in self.config.variants
+            for one in self._population.learner(name).online.state_dict().values()
+        )
+        config = self.config
+        rows = games_per_generation(config) * config.rules.max_plies
+        tiers = config.replay.recent_capacity + config.replay.historical_capacity
+        grown = min(rows * generations, len(config.variants) * tiers)
+        # A row has a serial number, a ply, and an action. A game with few rows needs more.
+        games = min(grown, games_per_generation(config) * generations)
+        snapshot = max(learners, 4 * network + (1 << 20)) + others + 32 * grown + 1024 * games
+        counts = range(self.completed + 1, self.completed + generations + 1)
+        copies = min(RECOVERY, generations) + 1 + sum(map(is_milestone, counts))
+        exports = sum(map(is_historical, counts)) * (network + (1 << 20))
+        return copies * snapshot + exports + generations * (1 << 18)
+
+    def _sizes(self) -> list[FileInfo]:
+        head = self.store.head.snapshot
+        return file_infos(read_manifest(self.store.snapshot(head), head))
+
+    def require_space(self, generations: int) -> int:
+        """Raise ``NoSpaceError`` if so many generations may not fit. Returns the estimate."""
+        needed = self.projected_bytes(generations)
+        self.store.require_space(needed)
+        return needed
+
+    # Ending
+
+    def close(self) -> None:
+        """Let others use the run. Everything that was published stays."""
+        self._population.abandon("its run was closed")
+        self.store.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        self.close()
+
+
+def _require_profile(
+    saved: dict[str, Any], current: dict[str, Any], *, is_strict: bool
+) -> list[str]:
+    """Return what is different. Raises ``UnsupportedError`` if that forbids to go on."""
+    problems, notes = compare_environments(saved, current, is_strict=is_strict)
+    if problems:
+        raise UnsupportedError(f"the run cannot go on in this process: {'; '.join(problems)}")
+    return notes
+
+
+def _require_same_run(head: Commit, config: PopulationConfig, snapshot: Snapshot) -> None:
+    state = snapshot.state
+    if state.config.to_record() != config.to_record():
+        raise StateError(f"{head.snapshot.id} has another configuration than run.json")
+    if state.boundary.completed != head.completed:
+        raise StateError(f"{head.snapshot.id} does not have {head.completed} generations")
