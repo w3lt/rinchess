@@ -5,6 +5,7 @@
 //! must be claimed, an optional limit of the length, and rewards.
 
 use crate::encode::{Board, MAX_HISTORY, board};
+use crate::record::MoveCode;
 use rinchess_core::{
     ClaimError, Color, DrawClaim, Game, Move, Outcome, PlayError, Position, Termination,
 };
@@ -316,24 +317,53 @@ impl Episode {
     ///
     /// Fails if the prefix is illegal.
     pub fn new_unchecked(start: &EpisodeStart, rules: EpisodeRules) -> Result<Self, StartError> {
-        let mut game = Game::from_position(start.position.clone());
+        let play =
+            |ply: usize, game: &mut Game| game.play(start.moves[ply]).map_err(|e| e.to_string());
+        Self::build(start.position.clone(), start.moves.len(), play, rules)
+    }
+
+    /// Starts an episode after some moves from the initial position of chess.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a move is illegal, or if the start is already terminal under the
+    /// rules, including a draw that would be claimed at once.
+    pub fn from_codes(moves: &[MoveCode], rules: EpisodeRules) -> Result<Self, StartError> {
+        let play = |ply: usize, game: &mut Game| {
+            let mv = moves[ply]
+                .find(game.position())
+                .ok_or("the move is not legal")?;
+            game.play(mv).map_err(|error| error.to_string())
+        };
+        let episode = Self::build(Position::startpos(), moves.len(), play, rules)?;
+        match episode.status {
+            Status::Terminated(reason) => Err(StartError::Terminal(reason)),
+            _ => Ok(episode),
+        }
+    }
+
+    /// Plays the moves of a prefix with a function and starts an episode there.
+    fn build(
+        initial: Position,
+        prefix: usize,
+        mut play: impl FnMut(usize, &mut Game) -> Result<(), String>,
+        rules: EpisodeRules,
+    ) -> Result<Self, StartError> {
+        let mut game = Game::from_position(initial.clone());
         let mut frames = VecDeque::with_capacity(MAX_HISTORY);
         frames.push_front(board(game.position()));
-        for (ply, &mv) in start.moves.iter().enumerate() {
-            game.play(mv).map_err(|error| StartError::Move {
-                ply,
-                problem: error.to_string(),
-            })?;
+        for ply in 0..prefix {
+            play(ply, &mut game).map_err(|problem| StartError::Move { ply, problem })?;
             // Older positions cannot appear in an observation.
-            if start.moves.len() - ply <= MAX_HISTORY {
+            if prefix - ply <= MAX_HISTORY {
                 remember(&mut frames, game.position());
             }
         }
         let mut episode = Self {
             game,
-            initial: start.position.clone(),
+            initial,
             rules,
-            prefix: start.moves.len(),
+            prefix,
             frames,
             status: Status::Active,
         };
@@ -430,6 +460,13 @@ impl Episode {
             _ => Status::Active,
         }
     }
+}
+
+/// Returns whether an episode without a limit goes on here, like
+/// [`Episode::status`] after the same moves.
+pub(crate) fn is_playable(game: &Game, policy: DrawPolicy) -> bool {
+    let is_claimed = || CLAIMS.iter().any(|&claim| game.can_claim_draw(claim));
+    game.termination().is_none() && !(policy == DrawPolicy::AutoClaim && is_claimed())
 }
 
 fn remember(frames: &mut VecDeque<Board>, position: &Position) {

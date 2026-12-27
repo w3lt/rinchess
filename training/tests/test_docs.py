@@ -5,8 +5,13 @@ from pathlib import Path
 
 import pytest
 
-README = Path(__file__).parent.parent / "README.md"
-EXAMPLES = re.findall(r"^```python\n(.*?)^```$", README.read_text(), re.MULTILINE | re.DOTALL)
+TRAINING = Path(__file__).parent.parent
+README = TRAINING / "README.md"
+EXAMPLES = [
+    example
+    for path in (README, TRAINING / "REPLAY.md")
+    for example in re.findall(r"^```python\n(.*?)^```$", path.read_text(), re.MULTILINE | re.DOTALL)
+]
 
 
 def test_there_are_examples() -> None:
@@ -17,7 +22,7 @@ def test_there_are_examples() -> None:
 def test_example(
     example: str, dataset_directory: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if "import torch" in example or "rinchess_rl.model" in example:
+    if re.search(r"import torch|rinchess_rl\.(model|learning|replay)", example):
         pytest.importorskip("torch")
     # The examples refer to a dataset with the name from the instructions.
     (tmp_path / "datasets").mkdir()

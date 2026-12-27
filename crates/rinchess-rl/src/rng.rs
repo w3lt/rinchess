@@ -33,6 +33,11 @@ impl Rng {
         Self::new(Self::new(stream.next_u64() ^ item).next_u64())
     }
 
+    /// Returns the state. [`new`](Self::new) with this number continues the sequence.
+    pub const fn state(&self) -> u64 {
+        self.0
+    }
+
     /// Returns the next 64 random bits.
     pub const fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);

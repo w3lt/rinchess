@@ -5,8 +5,9 @@ for reinforcement learning. How to use them from Python is described in
 [training/README.md](../../training/README.md).
 
 This is the interface for models, which are described in
-[training/ARCHITECTURE.md](../../training/ARCHITECTURE.md), and for the learner in
-[training/LEARNING.md](../../training/LEARNING.md). There is no replay buffer yet.
+[training/ARCHITECTURE.md](../../training/ARCHITECTURE.md), for the learner in
+[training/LEARNING.md](../../training/LEARNING.md), and for the replay memory in
+[training/REPLAY.md](../../training/REPLAY.md).
 
 ```text
 rinchess-core <── rinchess-rl <── rinchess-python ──> Python package `rinchess_rl`
@@ -22,6 +23,8 @@ rinchess-search <── rinchess-arena <── rinchess-datagen (generates episo
 | `encode`    | boards, context, and actions as numbers                              |
 | `relations` | static and dynamic features of pairs of squares                      |
 | `vector`    | many episodes at once                                                |
+| `record`    | compact games, their verification, and their transitions             |
+| `starts`    | random starts, and starts that continue a recorded game              |
 | `dataset`   | format, verification, sampling, and statistics of episode starts     |
 | `rng`, `digest` | seeds and checksums                                              |
 

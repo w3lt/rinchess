@@ -33,7 +33,8 @@ from the approach and not from the rules implementation.
 - **Phase IV-B, the networks**, is complete: a relational transformer that estimates the
   value of every legal action, a baseline, and the variants for planned comparisons.
 - **Phase IV-C, learning from games**, has begun: one learner with exact targets and
-  checks. Nothing collects games for it yet.
+  checks, and a replay memory for each agent with generated starting positions. Nothing
+  plays or trains with networks yet.
 
 The networks are not trained. There is also no parallel search, opening book, or endgame
 tablebase.
