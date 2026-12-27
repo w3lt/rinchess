@@ -281,7 +281,8 @@ def test_space_is_estimated_for_eight_memories(tmp_path: Path) -> None:
         assert capacity == 760
         rows = 8 * 760
         game = game_bytes_at_most(run.config.rules, run.config.starts)
-        assert longest >= rows * (ROW_BYTES + game)
+        # Without later games there is no memory, so nothing else can hide a missing one.
+        assert longest - run._snapshot_at_most(0) == rows * (ROW_BYTES + game)
         estimate = run.projected_bytes(2)
         for _ in range(2):
             run.run_generation()

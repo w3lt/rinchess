@@ -12,9 +12,9 @@ plays all games again. The sizes at other boundaries are counted without packing
 
 Games of trained agents can have other lengths. The last table shows what that can change at most.
 
-``--profile pilot8`` does this for eight instances, with their real pairs and quotas. Packing
-1,000 generations would need about 4 GiB of memory, so ``--measured`` can pack a smaller boundary. All sizes of ``replay.bin`` are counted in the same way,
-which is compared with the packed one.
+``--profile pilot8`` does this for eight instances, with their real pairs and quotas. Packing 1,000
+generations would need about 4 GiB of memory, so ``--measured`` can pack a smaller boundary. All
+sizes of ``replay.bin`` are counted in the same way, which is compared with the packed one.
 """
 
 import argparse
@@ -303,9 +303,9 @@ def main() -> None:
     names = list(config.variants)
     if options.profile == "pilot8":
         print(
-            "WARNING: packing the memories of eight instances needs much memory. It was 1.2 GiB after "
-            "100 generations and 2.2 GiB after 300, so about 4 GiB after 1,000 by extrapolation. "
-            f"This run packs {measured:,}; --measured chooses fewer"
+            "WARNING: packing the memories of eight instances needs much memory. It was 1.2 GiB "
+            "after 100 generations and 2.2 GiB after 300, so about 4 GiB after 1,000 by "
+            f"extrapolation. This run packs {measured:,}; --measured chooses fewer"
         )
     begin = time.perf_counter()
     pool = Pool.play(config, 8)

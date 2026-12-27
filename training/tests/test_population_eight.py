@@ -23,6 +23,7 @@ from rinchess_rl.population import (  # noqa: E402
     smoke8_config,
     state,
 )
+from rinchess_rl.population import collect as collect_module  # noqa: E402
 from rinchess_rl.population.collect import collect  # noqa: E402
 from rinchess_rl.population.runner import fingerprint, require_separate  # noqa: E402
 from rinchess_rl.replay import Source  # noqa: E402
@@ -154,6 +155,25 @@ def test_siblings_share_nothing() -> None:
     two[key].data = one[key].data
     with pytest.raises(RuntimeError, match="shares memory"):
         population.run_generation()
+
+
+def test_siblings_choose_by_random_numbers_of_their_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In their common games, the name of the family would give both players one sequence."""
+    used, original = set(), collect_module.play_stream
+
+    def watched(seed: int, game: Any, agent: str) -> Any:
+        used.add((game, agent))
+        return original(seed, game, agent)
+
+    monkeypatch.setattr(collect_module, "play_stream", watched)
+    population = population8(small8())
+    population.run_generation()
+    games = {one.id for one in population._memory.capture().games().values()}
+    assert used == {(game, name) for game in games for name in game.pair}
+    common = [game for game in games if game.pair == ("alpha1", "alpha2")]
+    assert len(common) == 2
+    first = {original(0, game, name).state for game in common for name in game.pair}
+    assert len(first) == 4
 
 
 def test_a_shared_optimizer_state_is_found() -> None:
