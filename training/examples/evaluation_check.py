@@ -11,7 +11,8 @@ after six plies, of which the first three can be drawn.
    interruption, lost reports are made again without playing and with the same bytes, a fork
    plays the original weights of its parent after that is gone, and an altered export is noticed.
 
-Nothing here trains for long or measures how well anybody plays. It needs about 250 MiB.
+Nothing here trains for long or measures how well anybody plays. It needs about 500 MiB on
+the disk. The first part runs next to the second one, so the times are no measurements.
 """
 
 import argparse
@@ -21,7 +22,9 @@ import shutil
 import tempfile
 import time
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
 from itertools import count
+from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
 
@@ -50,13 +53,13 @@ PAIRS = {1: 16, 2: 72, 3: 16, 4: 120}
 """Pairs of games after each generation: 2 for each of 28 matchups and each earlier self."""
 
 
-def protocol(device: torch.device, limit: int = LAST) -> RunEvaluation:
+def protocol(device: torch.device) -> RunEvaluation:
     """Return the protocol of this check."""
     rules = GameRules(draw_policy="auto", max_plies=PLIES, perspective="actor", history=8)
     definition = smoke_evaluation(
         seed=1, device=device.type, cadence=Cadence(2, 1, 4), rules=rules, sampled_plies=PLIES // 2
     )
-    return RunEvaluation(definition, limit)
+    return RunEvaluation(definition, LAST)
 
 
 def after(number: int) -> Callable[[], bool]:
@@ -93,7 +96,10 @@ def play_run(
     with ManagedRun.resume(place, device, workers=options.get("workers")) as run:
         remaining = len(run.control.pending)
         require(remaining == PAIRS[LAST] - found["pairs"][LAST], "the pending work was lost")
+        begin = time.perf_counter()
         done = run.evaluate()
+        found["seconds"] += time.perf_counter() - begin
+        found["positions"] += sum(one.positions for one in done.efforts)
         require(done.played == remaining and run.is_complete, "the run is not complete")
         found["pairs"][LAST] += done.played
     return found
@@ -159,8 +165,12 @@ def check_branches(place: Path, parent: Path, device: torch.device) -> None:
         raise SystemExit("WRONG: one altered bit of G0 was not noticed")
 
 
-def check_isolation(place: Path, seed: int) -> None:
-    """Compare a strict run with and without an evaluation, which nothing may distinguish."""
+def check_isolation(place: Path, seed: int) -> str:
+    """Compare a strict run with and without an evaluation, which nothing may distinguish.
+
+    Needs a process of its own, because the strict profile cannot be left again.
+    """
+    use_strict_profile()
     states = []
     for name in ("with", "without"):
         if name == "with":
@@ -177,7 +187,7 @@ def check_isolation(place: Path, seed: int) -> None:
     wrong = state_differences(one, two) + first.differences(second)
     require(not wrong, f"the evaluation changed the training: {wrong}")
     updates = one.boundary.updates
-    print(f"cpu: after {LAST} generations and {updates} updates, training equals that without")
+    return f"cpu: after {LAST} generations and {updates} updates, training equals that without"
 
 
 def check_device(place: Path, device: torch.device, seed: int) -> dict[str, Any]:
@@ -225,17 +235,19 @@ def main() -> None:
         "definition": protocol(torch.device("cpu")).to_record(),
         "devices": dict.fromkeys(("cpu", "mps", "cuda")),
     }
-    with tempfile.TemporaryDirectory(prefix="rinchess-evaluation-") as directory:
-        # The strict profile comes last, because it cannot be left again.
+    with (
+        tempfile.TemporaryDirectory(prefix="rinchess-evaluation-") as directory,
+        ProcessPoolExecutor(1, mp_context=get_context("spawn")) as pool,
+    ):
+        for name in ("strict", *kinds):
+            (Path(directory) / name).mkdir()
+        isolation = pool.submit(check_isolation, Path(directory) / "strict", options.seed)
         for device in devices:
             if device.type == "cpu" or not options.cpu:
                 place = Path(directory) / device.type
-                place.mkdir()
                 summary["devices"][device.type] = check_device(place, device, options.seed)
                 shutil.rmtree(place)
-        use_strict_profile()
-        (Path(directory) / "strict").mkdir()
-        check_isolation(Path(directory) / "strict", options.seed)
+        print(isolation.result())
     for kind, found in summary["devices"].items():
         if found is None:
             reason = "not tested because of --cpu" if kind in kinds else "untested, not available"

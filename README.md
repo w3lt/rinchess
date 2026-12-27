@@ -35,7 +35,8 @@ from the approach and not from the rules implementation.
 - **Phase IV-C, learning from games**, has begun: one learner with exact targets and
   checks, a replay memory for each agent with generated starting positions, and a
   population of eight agents, two of each of four kinds, that play each other and learn
-  from it. So far it only ran in short tests.
+  from it, and that are compared with each other and with their own past. So far it only
+  ran in short tests.
 
 The networks are not trained. There is also no parallel search, opening book, or endgame
 tablebase.
@@ -80,7 +81,8 @@ document per crate, and four for the Python package:
   [training/LEARNING.md](training/LEARNING.md), with the learner,
 - [training/REPLAY.md](training/REPLAY.md), with starts and replay memories, and
   [training/POPULATION.md](training/POPULATION.md), with the agents and their generations,
-- [training/CHECKPOINTS.md](training/CHECKPOINTS.md), with checkpoints, recoveries, and forks.
+- [training/CHECKPOINTS.md](training/CHECKPOINTS.md), with checkpoints, recoveries, and forks, and
+  [training/EVALUATION.md](training/EVALUATION.md), with games between the agents that are no training.
 
 ## Playing against RinChess
 

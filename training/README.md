@@ -10,8 +10,9 @@ The networks that estimate the value of every legal action are in `rinchess_rl.m
 from transitions, see [LEARNING.md](LEARNING.md). `rinchess_rl.replay` plans where games start,
 records them, and draws transitions for each agent, see [REPLAY.md](REPLAY.md).
 `rinchess_rl.population` lets eight agents, or four, play each other and learn from it, see
-[POPULATION.md](POPULATION.md), and checkpoints, recoveries, and forks in
-[CHECKPOINTS.md](CHECKPOINTS.md). No network is trained yet.
+[POPULATION.md](POPULATION.md), checkpoints, recoveries, and forks in
+[CHECKPOINTS.md](CHECKPOINTS.md), and games between the agents that are no training in
+[EVALUATION.md](EVALUATION.md). No network is trained yet.
 
 ## Setup
 
@@ -646,6 +647,7 @@ uv run --locked mypy
 | `python/rinchess_rl/replay/` | replay memories and starts, see [REPLAY.md](REPLAY.md) |
 | `python/rinchess_rl/population/` | the agents and their generations, see [POPULATION.md](POPULATION.md) |
 | `python/rinchess_rl/checkpoint/` | runs that survive their process, see [CHECKPOINTS.md](CHECKPOINTS.md) |
+| `python/rinchess_rl/evaluation/` | games that compare the agents, see [EVALUATION.md](EVALUATION.md) |
 | `configs/` | datasets and opening families for training |
 | `examples/` | random play, exact small games, and the checks of devices |
 | `benchmarks/` | measurements |
