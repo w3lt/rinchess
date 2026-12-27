@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 from rinchess_rl import Observation, Start, VectorChessEnv
 from rinchess_rl.learning.state import differences
 from rinchess_rl.model import preset
-from rinchess_rl.population import AGENTS, Exploration, Population, smoke_config
+from rinchess_rl.population import AGENTS, EIGHT, Exploration, Population, smoke_config
 from rinchess_rl.population.collect import Collection, collect
 from rinchess_rl.population.state import GenerationReport, PopulationState
 from rinchess_rl.replay import (
@@ -53,6 +53,8 @@ def without_times(report: GenerationReport) -> dict[str, Any]:
     found = report.to_dict()
     for name in ("seconds", "plies_per_second_of_collection", "memory"):
         del found[name]
+    for agent in found["agents"].values():
+        agent.pop("seconds", None)  # Only a tournament has them.
     return found
 
 
@@ -77,7 +79,7 @@ class Scripted:
     """Values that depend on the position and the action only, and differ between agents."""
 
     def __init__(self, name: str) -> None:
-        self.weight = 1.0 + AGENTS.index(name)
+        self.weight = 1.0 + (*AGENTS, *EIGHT).index(name)
         self.rows = 0
 
     def values(self, observation: Observation) -> NDArray[np.floating[Any]]:
@@ -141,7 +143,9 @@ def start(
 
 def colors_of(episodes: Sequence[Episode]) -> dict[str, Counter[int]]:
     """Count who had to move, by playing the prefix in an environment and then by turns."""
-    found: dict[str, Counter[int]] = {name: Counter() for name in AGENTS}
+    names = {name for episode in episodes for name in episode.id.pair}
+    agents = AGENTS if names <= {*AGENTS} else tuple(EIGHT)
+    found: dict[str, Counter[int]] = {name: Counter() for name in agents}
     for episode in episodes:
         env = VectorChessEnv(1)
         side = int(env.reset(Start(moves=to_uci(episode.start.moves))).context[0, 0])

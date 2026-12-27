@@ -16,7 +16,8 @@ from typing import Any
 
 from rinchess_rl.learning.state import LearnerState
 from rinchess_rl.population.config import PopulationConfig
-from rinchess_rl.replay.identity import GameId
+from rinchess_rl.replay.identity import GameId, Pair, Source
+from rinchess_rl.replay.starts import requested_sources
 from rinchess_rl.replay.state import MemoryState, Origin, check_state
 from rinchess_rl.strict import StateError
 
@@ -101,8 +102,7 @@ class PopulationState:
 
 def games_per_generation(config: PopulationConfig) -> int:
     """Return how many games all pairs play together."""
-    pairs = len(config.variants) * (len(config.variants) - 1) // 2
-    return 2 * pairs * sum(config.starts.quotas.values())
+    return 2 * len(config.pairs) * config.starts_per_pair
 
 
 def origin_of(config: PopulationConfig) -> Origin:
@@ -147,21 +147,36 @@ def check_population(state: PopulationState) -> None:
 
 
 def _check_serials(state: PopulationState) -> None:
-    """Games are numbered in the order of their names, and each generation has equally many."""
-    count, completed = games_per_generation(state.config), state.boundary.completed
+    """Games are numbered in the order of their names, and each generation has equally many.
+
+    In a tournament, the quotas of a pair change. So what was requested is compared with the
+    generation of each game, and not with that of the boundary.
+    """
+    config = state.config
+    count, completed = games_per_generation(config), state.boundary.completed
     _require(
         state.memory.serial == count * completed,
         f"{state.memory.serial} games in {completed} generations of {count}",
     )
-    agents = tuple(state.config.variants)
-    pairs = [(one, two) for n, one in enumerate(agents) for two in agents[n + 1 :]]
-    legs = count // len(pairs)
+    places = {pair: place for place, pair in enumerate(config.pairs)}
+    legs = 2 * config.starts_per_pair
+    requested: dict[tuple[int, Pair], tuple[Source, ...]] = {}
     for serial, episode in state.memory.games().items():
         name = episode.id
-        place = pairs.index(name.pair) * legs + 2 * name.start + name.leg
+        place = places[name.pair] * legs + 2 * name.start + name.leg
         _require(
             2 * name.start < legs and serial == name.generation * count + place,
             f"{name} cannot have the serial number {serial}",
+        )
+        if config.tournament is None:
+            continue
+        key = name.generation, name.pair
+        if key not in requested:
+            quotas = config.quotas(name.pair, name.generation)
+            requested[key] = requested_sources(config.seed, name.pair, name.generation, quotas)
+        _require(
+            episode.start.requested == requested[key][name.start],
+            f"{name} was requested as {episode.start.requested.value}, which is not its quota",
         )
 
 

@@ -11,7 +11,12 @@ from typing import Any
 import torch
 
 from rinchess_rl import _native
-from rinchess_rl.population.config import POPULATION_VERSION, PopulationConfig, plain
+from rinchess_rl.population.config import (
+    POPULATION_VERSION,
+    PopulationConfig,
+    pilot8_config,
+    plain,
+)
 from rinchess_rl.replay.identity import STREAM_VERSION
 
 MANIFEST_VERSION = 1
@@ -63,7 +68,8 @@ def manifest(config: PopulationConfig, device: torch.device | str) -> dict[str, 
 
     It contains no name of a person or of a computer.
     """
-    pilot = PopulationConfig(run=config.run, seed=config.seed).to_dict()
+    usual = PopulationConfig if config.tournament is None else pilot8_config
+    pilot = usual(run=config.run, seed=config.seed).to_dict()
     resolved = config.to_dict()
     found: dict[str, Any] = {
         "version": MANIFEST_VERSION,

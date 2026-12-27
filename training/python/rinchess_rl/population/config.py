@@ -1,6 +1,7 @@
 """Everything that defines a run of a population, in one immutable object."""
 
 import hashlib
+import itertools
 import json
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
@@ -16,14 +17,19 @@ from rinchess_rl.learning.learner import LearnerConfig
 from rinchess_rl.model.config import ModelConfig, preset
 from rinchess_rl.population.budget import Budget
 from rinchess_rl.population.policy import SAMPLER_VERSION
+from rinchess_rl.population.tournament import EIGHT_VARIANTS, Tournament
 from rinchess_rl.population.variants import AGENTS, PILOT_VARIANTS, Variant
-from rinchess_rl.replay.identity import STREAM_VERSION, GameRules, Source, stream
+from rinchess_rl.replay.identity import STREAM_VERSION, GameRules, Pair, Source, stream
 from rinchess_rl.replay.memory import ReplayConfig
 from rinchess_rl.replay.starts import StartConfig
 from rinchess_rl.strict import NUMBER, StateError, dumps, items, record, table, versions
 
 POPULATION_VERSION = 1
-"""The meaning of a configuration, of the seeds of all networks, and of the reports."""
+"""The meaning of a configuration, of the seeds of all networks, and of the reports.
+
+It is a part of the seeds, so it must not change for something that only some runs have, such as
+a tournament. That has versions of its own.
+"""
 
 POPULATION_RULES = GameRules(draw_policy="auto", max_plies=400, perspective="actor", history=8)
 """A game ends as soon as a draw can be claimed. ``PILOT_RULES`` of the replay memory differ."""
@@ -73,13 +79,25 @@ class PopulationConfig:
     """The largest number of positions in one evaluation. Independent of ``batch_size``."""
     mateless_limit: int = 3
     """Warn after this many generations in a row without a mate. Only a message."""
+    tournament: Tournament | None = None
+    """The layout of the games of eight instances, or ``None`` for the four agents.
+
+    With one, ``starts.quotas`` are those of a pair in two consecutive generations. Use
+    ``quotas`` for those of one.
+    """
 
     def __post_init__(self) -> None:
         """Copy the variants and reject contradictions."""
         variants = MappingProxyType(dict(sorted(self.variants.items())))
         object.__setattr__(self, "variants", variants)
-        if tuple(variants) != AGENTS:
-            raise ValueError(f"the agents must be {AGENTS}, not {tuple(variants)}")
+        agents = AGENTS if self.tournament is None else tuple(self.tournament.roster)
+        if tuple(variants) != agents:
+            raise ValueError(f"the agents must be {agents}, not {tuple(variants)}")
+        if self.tournament is not None and _positive(self.starts.quotas) != self.tournament.both:
+            raise ValueError(
+                f"the starts of two generations are {self.tournament.both}, "
+                f"not {_positive(self.starts.quotas)}"
+            )
         if not self.run or not self.label:
             raise ValueError("a run needs a name and a label")
         if type(self.seed) is not int or not 0 <= self.seed < 2**64:
@@ -105,6 +123,36 @@ class PopulationConfig:
         """How insertions become updates."""
         return Budget(self.replay_ratio, self.batch_size, len(self.variants))
 
+    @property
+    def record_version(self) -> int:
+        """The version of a file about a whole run: 1 for four agents, and 2 for a tournament.
+
+        Programs from before there were tournaments only read 1 and say so.
+        """
+        return 1 if self.tournament is None else 2
+
+    @property
+    def pairs(self) -> tuple[Pair, ...]:
+        """All pairs of agents, each once, in the order of their games."""
+        return tuple(itertools.combinations(self.variants, 2))
+
+    @property
+    def starts_per_pair(self) -> int:
+        """The number of starts of each pair in each generation, which never changes."""
+        if self.tournament is not None:
+            return self.tournament.starts
+        return sum(self.starts.quotas.values())
+
+    def quotas(self, pair: Pair, generation: int) -> dict[Source, int]:
+        """Return the requested starts of a pair in a generation, without sources that get none.
+
+        This is the only place that decides it: plans, games, and restored states are compared
+        with it. ``generation`` is counted from the beginning of the run, also after a fork.
+        """
+        if self.tournament is not None:
+            return dict(self.tournament.quotas(pair, generation))
+        return _positive(self.starts.quotas)
+
     def models(self) -> dict[str, ModelConfig]:
         """Return the configuration of the network of each agent."""
         return {name: one.configure(self.model) for name, one in self.variants.items()}
@@ -128,6 +176,9 @@ class PopulationConfig:
         found = {one.name: plain(getattr(self, one.name)) for one in fields(self)}
         found["variants"] = {name: one.to_dict() for name, one in self.variants.items()}
         found["model"] = self.model.resolved()
+        del found["tournament"]
+        if self.tournament is not None:  # Records of four agents stay as they always were.
+            found["tournament"] = self.tournament.to_record()
         found["sampler"] = SAMPLER_VERSION
         return {"version": POPULATION_VERSION, **found}
 
@@ -137,6 +188,8 @@ class PopulationConfig:
         ``to_dict`` is for people: it leaves out what has no effect and writes fractions as text.
         """
         found = {name: getattr(self, name) for name in _PLAIN_FIELDS}
+        if self.tournament is not None:
+            found["tournament"] = self.tournament.to_record()
         return found | {
             **_VERSIONS,
             "variants": {name: one.to_dict() for name, one in self.variants.items()},
@@ -161,7 +214,9 @@ class PopulationConfig:
         label = "the configuration"
         kinds: dict[str, type] = {name: int for name in (*_PLAIN_FIELDS, *_VERSIONS)}
         kinds |= {"run": str, "label": str}
-        parts = ("variants", "model", "rules", "starts", "replay", "learner", "replay_ratio")
+        parts = ["variants", "model", "rules", "starts", "replay", "learner", "replay_ratio"]
+        has_tournament = type(value) is dict and "tournament" in value
+        parts += ["tournament"] * has_tournament
         found = record(value, label, **kinds, **dict.fromkeys(parts, dict))
         versions(found, label, **_VERSIONS)
         table(found["variants"], f"{label}: variants", dict)
@@ -176,6 +231,7 @@ class PopulationConfig:
                 replay=ReplayConfig(**_typed(ReplayConfig(), found["replay"], "replay")),
                 learner=_read_learner(found["learner"]),
                 replay_ratio=Fraction(ratio["numerator"], ratio["denominator"]),
+                tournament=Tournament.from_record(found["tournament"]) if has_tournament else None,
             )
         except StateError:
             raise
@@ -192,6 +248,10 @@ class PopulationConfig:
     def digest(self) -> str:
         """Return a short name for exactly these choices, for people."""
         return hashlib.sha256(to_json(self.to_dict()).encode()).hexdigest()[:16]
+
+
+def _positive(quotas: Mapping[Source, int]) -> dict[Source, int]:
+    return {source: count for source, count in quotas.items() if count}
 
 
 def _typed(usual: Any, value: Any, label: str) -> dict[str, Any]:
@@ -274,5 +334,41 @@ def smoke_config(*, seed: int = 0, run: str = "smoke", **changes: Any) -> Popula
         "warmup": 40,
         "batch_size": 8,
         "replay_ratio": Fraction(1, 3),
+    }
+    return PopulationConfig(run=run, seed=seed, **(values | changes))
+
+
+def pilot8_config(*, seed: int, run: str = "pilot8", **changes: Any) -> PopulationConfig:
+    """Return the experiment with eight instances: two of each family, all other choices equal.
+
+    Every pair plays 20 games in each generation, which are 560 for all and 140 for each.
+    """
+    values: dict[str, Any] = {
+        "label": "pilot8",
+        "variants": EIGHT_VARIANTS,
+        "tournament": Tournament(),
+    }
+    return PopulationConfig(run=run, seed=seed, **(values | changes))
+
+
+def smoke8_config(*, seed: int = 0, run: str = "smoke8", **changes: Any) -> PopulationConfig:
+    """Return a tiny run of eight instances that reaches every part within four generations.
+
+    Two games of four plies for each pair, so each instance inserts 56 rows in a generation.
+    From the second one on, they pay for (1, 128), (1, 256), and (2, 64) updates of each and
+    units of the carry. Both quotas are one standard start. Its networks are for nothing else.
+    """
+    one = {Source.STANDARD: 1}
+    values: dict[str, Any] = {
+        "label": "smoke8",
+        "variants": EIGHT_VARIANTS,
+        "tournament": Tournament(one, one),
+        "rules": GameRules(draw_policy="auto", max_plies=4, perspective="actor", history=8),
+        "starts": StartConfig(quotas={Source.STANDARD: 2}),
+        "replay": ReplayConfig(recent_capacity=1_000, historical_capacity=100),
+        "warmup": 80,
+        "batch_size": 8,
+        "replay_ratio": Fraction(1, 5),
+        "slots": 16,
     }
     return PopulationConfig(run=run, seed=seed, **(values | changes))

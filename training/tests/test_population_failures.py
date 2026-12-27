@@ -204,8 +204,7 @@ def test_a_network_that_changes_while_it_plays_is_found(monkeypatch: pytest.Monk
 
 def test_a_missing_quota_of_the_plan_is_found(monkeypatch: pytest.MonkeyPatch) -> None:
     population = smoke(model=SMALL)
-    original = population._planner.plan
-    monkeypatch.setattr(population._planner, "plan", lambda *args: original(*args)[:0])
+    monkeypatch.setattr(population._planner, "plan", lambda *_, **__: ())
     monkeypatch.setattr(runner, "describe_starts", lambda *_: {})
     with pytest.raises(CollectionError, match="does not have the starts"):
         population.run_generation()
