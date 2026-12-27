@@ -42,6 +42,7 @@ from rinchess_rl.population.probes import (  # noqa: E402
     architecture_report,
     greedy_agreement,
     probe_observation,
+    state_on_cpu,
     with_weights,
 )
 from rinchess_rl.population.runner import fingerprint  # noqa: E402
@@ -232,6 +233,17 @@ def test_probes_describe_both_mechanisms_for_equal_weights() -> None:
     assert all(row["entropy_mean"] < 4.16 for row in sparse)
     for rows in (scaled, plain, usual, sparse):
         assert not any(row["nonfinite"] for row in rows)
+
+
+def test_copies_of_a_state_are_complete_and_independent() -> None:
+    network = exported("alpha").agent.network
+    expected, found = network.state_dict(), state_on_cpu(network)
+    assert list(found) == list(expected)
+    assert len({tensor.dtype for tensor in expected.values()}) > 1  # One buffer has integers.
+    for name, tensor in expected.items():
+        assert found[name].dtype == tensor.dtype
+        assert torch.equal(found[name], tensor)
+        assert found[name].untyped_storage().data_ptr() != tensor.untyped_storage().data_ptr()
 
 
 def test_probes_use_the_weights_of_the_agent() -> None:

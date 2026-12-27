@@ -4,14 +4,13 @@ These numbers describe the computation and nothing that a network has learned. E
 on copies on the CPU and uses no random numbers.
 """
 
-import copy
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import cache
 from typing import Any
 
 import torch
-from torch import Tensor
+from torch import Tensor, nn
 
 from rinchess_rl.env import Observation, Start, VectorChessEnv
 from rinchess_rl.learning.agent import Agent
@@ -45,10 +44,25 @@ def probe_observation(history: int) -> Observation:
     return env.reset(_POSITIONS)
 
 
+def state_on_cpu(network: nn.Module) -> dict[str, Tensor]:
+    """Return copies of all parameters and buffers on the CPU.
+
+    They leave the device together, because hundreds of small copies take seconds on ``mps``.
+    """
+    state = {name: tensor.detach() for name, tensor in network.state_dict().items()}
+    found: dict[str, Tensor] = {}
+    for kind in {tensor.dtype for tensor in state.values()}:
+        names = [name for name, tensor in state.items() if tensor.dtype == kind]
+        joined = torch.cat([state[name].flatten() for name in names]).cpu()
+        parts = torch.split(joined, [state[name].numel() for name in names])
+        found |= {n: part.view(state[n].shape) for n, part in zip(names, parts, strict=True)}
+    return {name: found[name] for name in state}
+
+
 def with_weights(network: QNetwork, config: ModelConfig) -> QNetwork:
     """Return a network on the CPU with the same parameters and another configuration."""
     found = build_model(config, seed=0)
-    found.load_state_dict({n: t.detach().cpu() for n, t in network.state_dict().items()})
+    found.load_state_dict(state_on_cpu(network))
     return found.eval()
 
 
@@ -144,8 +158,8 @@ def architecture_report(agent: Agent, base: ModelConfig) -> dict[str, Any]:
     inputs = prepare(probe_observation(base.history), base, perspective="actor")
     inputs = agent.policy.apply(inputs)
     usual = with_weights(agent.network, base)
-    plain = with_weights(agent.network, base.replace(gated_sum="plain"))
-    sparse = with_weights(agent.network, base.replace(inspection="entmax15"))
+    plain = with_weights(usual, base.replace(gated_sum="plain"))
+    sparse = with_weights(usual, base.replace(inspection="entmax15"))
     return {
         "influence": {
             "scaled": influence_report(usual, inputs),
@@ -167,7 +181,8 @@ def greedy_agreement(agents: Mapping[str, Agent], names: Sequence[str]) -> dict[
     """
     values = []
     for name in names:
-        agent = copy.deepcopy(agents[name]).cpu().eval()
+        network = agents[name].network
+        agent = Agent(with_weights(network, network.config), agents[name].policy)
         history = agent.network.config.history
         inputs = agent.prepare(probe_observation(history), perspective="actor")
         q, legal = agent(inputs), inputs.legal_mask

@@ -36,7 +36,7 @@ from rinchess_rl.population.collect import (
     require_complete,
 )
 from rinchess_rl.population.config import PopulationConfig, to_json
-from rinchess_rl.population.probes import architecture_report, greedy_agreement
+from rinchess_rl.population.probes import architecture_report, greedy_agreement, state_on_cpu
 from rinchess_rl.population.storage import ExportedAgent
 from rinchess_rl.population.telemetry import (
     UpdateLog,
@@ -471,9 +471,9 @@ def _appearances(expected: Mapping[GameId, PlannedGame], name: str) -> dict[str,
 def fingerprint(network: nn.Module) -> str:
     """Return a hash of all parameters and buffers, bit for bit."""
     found = hashlib.sha256()
-    for name, tensor in network.state_dict().items():
+    for name, tensor in state_on_cpu(network).items():
         found.update(f"{name} {tensor.dtype} {tuple(tensor.shape)}".encode())
-        found.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+        found.update(tensor.numpy().tobytes())
     return found.hexdigest()
 
 
