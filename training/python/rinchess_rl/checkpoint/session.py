@@ -12,8 +12,20 @@ from typing import Any, Self
 import torch
 
 from rinchess_rl.checkpoint.bundle import Draft, file_infos, read_manifest
-from rinchess_rl.checkpoint.control import Control, Fixture
+from rinchess_rl.checkpoint.control import Control, ControlError, Fixture
 from rinchess_rl.checkpoint.environment import compare_environments, describe_environment
+from rinchess_rl.checkpoint.evaluations import (
+    ROUND,
+    LimitError,
+    Progress,
+    evaluate_pending,
+    evaluation_bytes,
+    fixtures_of,
+    plan_of,
+    require_exports,
+    require_possible,
+    round_document,
+)
 from rinchess_rl.checkpoint.exports import draft_export
 from rinchess_rl.checkpoint.files import FileInfo
 from rinchess_rl.checkpoint.randomness import (
@@ -32,6 +44,7 @@ from rinchess_rl.checkpoint.snapshot import (
     snapshot_differences,
 )
 from rinchess_rl.checkpoint.store import Published, RunStore, new_id
+from rinchess_rl.evaluation.definition import RunEvaluation
 from rinchess_rl.population.config import PopulationConfig
 from rinchess_rl.population.runner import Population
 from rinchess_rl.population.state import Boundary, GenerationReport, games_per_generation
@@ -42,6 +55,8 @@ from rinchess_rl.strict import StateError, record, versions
 RUN_FORMAT = "rinchess-run"
 RUN_VERSIONS = (1, 2)
 """See ``PopulationConfig.record_version``."""
+EVALUATED_VERSION = 3
+"""That of a run with an evaluation, so that earlier programs cannot go on without it."""
 
 AGENT_BYTES = 1 << 18
 """The most that the files of one agent need besides its numbers, in a snapshot or an export."""
@@ -61,12 +76,18 @@ def new_branch() -> str:
 
 
 def identity_document(
-    config: PopulationConfig, kind: str, *, receipt: dict[str, Any] | None = None
+    config: PopulationConfig,
+    kind: str,
+    *,
+    receipt: dict[str, Any] | None = None,
+    evaluation: RunEvaluation | None = None,
 ) -> dict[str, Any]:
-    """Return the content of ``run.json``."""
+    """Return the content of ``run.json``. Without an evaluation, it is as it always was."""
+    extra = {} if evaluation is None else {"evaluation": evaluation.to_record()}
     return {
+        **extra,
         "format": RUN_FORMAT,
-        "version": config.record_version,
+        "version": config.record_version if evaluation is None else EVALUATED_VERSION,
         "run": config.run,
         "branch": new_branch(),
         "kind": kind,
@@ -79,22 +100,32 @@ def identity_document(
 def check_identity(document: dict[str, Any]) -> PopulationConfig:
     """Return the configuration of a run. Raises ``StateError``."""
     label = "run.json"
+    has_evaluation = type(document) is dict and "evaluation" in document
     record(
         document,
         label,
+        **({"evaluation": dict} if has_evaluation else {}),
         **dict.fromkeys(("format", "run", "branch", "kind", "configuration_sha256"), str),
         version=int,
         configuration=dict,
         receipt=(dict, type(None)),
     )
     versions(document, label, format=RUN_FORMAT)
-    if document["version"] not in RUN_VERSIONS:
+    if document["version"] not in (*RUN_VERSIONS, EVALUATED_VERSION):
         raise StateError(f"{label}: this program does not read version {document['version']}")
     config = PopulationConfig.from_record(document["configuration"])
-    versions(document, label, version=config.record_version)
+    version = EVALUATED_VERSION if has_evaluation else config.record_version
+    versions(document, label, version=version)
     if (config.run, config.identity()) != (document["run"], document["configuration_sha256"]):
         raise StateError("run.json contradicts itself")
     return config
+
+
+def evaluation_of(document: dict[str, Any]) -> RunEvaluation | None:
+    """Return the evaluation of a run, or ``None`` if it was created without one."""
+    if "evaluation" not in document:
+        return None
+    return RunEvaluation.from_record(document["evaluation"])
 
 
 def checked_draft(name: str, snapshot: Snapshot, parent: Commit | None) -> Draft:
@@ -133,6 +164,8 @@ class ManagedRun:
         environment: Callable[[], dict[str, Any]],
         schedule: Schedule | None,
         notes: Iterable[str] = (),
+        *,
+        workers: int | None = None,
     ) -> None:
         """Use ``create`` or ``resume`` instead."""
         self.store = store
@@ -140,6 +173,14 @@ class ManagedRun:
         """What is different from the process that made the last snapshot, or what failed."""
         self._population = population
         self._device = device
+        self._workers = workers
+        self.evaluation = evaluation_of(store.identity)
+        """What is evaluated and how far the run goes, or ``None``. It never changes."""
+        if self.evaluation is not None:
+            if schedule is not None:
+                raise StateError("a run with an evaluation has its own schedule")
+            require_possible(self.evaluation, population.config, device.type)
+            schedule = self._evaluation_work
         self._environment = environment
         self._schedule = schedule
         self._first_environment = environment()
@@ -157,10 +198,17 @@ class ManagedRun:
         probes: bool = True,
         is_strict: bool = False,
         schedule: Schedule | None = None,
+        evaluation: RunEvaluation | None = None,
         **options: Any,
     ) -> Self:
-        """Begin a new run in an empty place, and publish it before anything is played."""
+        """Begin a new run in an empty place, and publish it before anything is played.
+
+        With an ``evaluation``, the initial agents are exported too, and later boundaries get
+        the games that it defines. Only a new run can have one.
+        """
         device = torch.device(device)
+        if evaluation is not None:
+            require_possible(evaluation, config, device.type)
         if unknown := [n for n, one in config.variants.items() if one not in VARIANTS.values()]:
             raise StateError(f"{unknown} have variants that no export could name")
 
@@ -168,11 +216,14 @@ class ManagedRun:
             return describe_environment(device, workers, has_probes=probes, is_strict=is_strict)
 
         _require_profile(environment(), environment(), is_strict=is_strict)
-        store = RunStore.create(directory, identity_document(config, "new"), **options)
+        store = RunStore.create(
+            directory, identity_document(config, "new", evaluation=evaluation), **options
+        )
         try:
             population = Population(config, device, workers=workers, probes=probes)
-            run = cls(store, population, device, environment, schedule)
-            run._publish_boundary("new", {"reason": "a new run"}, Control())
+            run = cls(store, population, device, environment, schedule, workers=workers)
+            content = {"reason": "a new run"} | evaluated_content(evaluation)
+            run._publish_boundary("new", content, Control())
         except BaseException:
             store.close()
             raise
@@ -214,7 +265,11 @@ class ManagedRun:
                 snapshot.state, device, workers=workers, probes=has_probes
             )
             warnings = store.tidy()
-            run = cls(store, population, device, environment, schedule, (*notes, *warnings))
+            notes = [*notes, *warnings]
+            run = cls(store, population, device, environment, schedule, notes, workers=workers)
+            if run.evaluation is not None:
+                needed = run.evaluation.definition.cadence.kept(run.completed)
+                require_exports(store.directory, store.exported(), needed)
             run._randomness = snapshot.randomness
             restore_random(snapshot.randomness, device)  # Nothing may come after this.
         except BaseException:
@@ -249,7 +304,34 @@ class ManagedRun:
         """What is pending, and whether the run was stopped."""
         return self.store.head.control
 
+    @property
+    def is_complete(self) -> bool:
+        """Whether the run has all of its generations and results. Nothing was stopped then."""
+        evaluation = self.evaluation
+        is_last = evaluation is not None and self.completed >= evaluation.limit
+        return is_last and not self.control.pending
+
     # Going on
+
+    def _evaluation_work(self, completed: int, snapshot: str) -> Iterable[Fixture]:
+        assert self.evaluation is not None
+        plan = plan_of(self.evaluation, self.config, completed)
+        return fixtures_of(plan, self.evaluation.definition.name, snapshot)
+
+    def _require_next(self) -> None:
+        """Raise an exception if the next boundary could not be published.
+
+        So a generation is not lost because an opponent for its evaluation is missing.
+        """
+        if self.evaluation is None:
+            return
+        if self.completed >= self.evaluation.limit:
+            raise LimitError(
+                f"the run is complete: it was created for {self.evaluation.limit} generations. "
+                "A fork can have a higher limit"
+            )
+        anchors = self.evaluation.definition.cadence.anchors(self.completed + 1)
+        require_exports(self.store.directory, self.store.exported(), anchors)
 
     def run_generation(self) -> Completed:
         """Play and learn once, and return after that is durable.
@@ -260,6 +342,7 @@ class ManagedRun:
         """
         self.store.require_writer()
         self.control.require_ready()
+        self._require_next()
         if self.boundary.completed != self.completed:
             raise StateError("the population in memory is not the published one")
         assert self._randomness is not None
@@ -293,7 +376,7 @@ class ManagedRun:
                 raise StateError("scheduled work must be about the new snapshot")
             control = control.scheduled(work)
         export = None
-        if is_historical(completed):
+        if self._is_exported(completed):
             receipt = self.store.identity["receipt"] or {}
             export = draft_export(
                 new_id("e", completed),
@@ -303,6 +386,10 @@ class ManagedRun:
                 state.ancestry,
                 receipt.get("overrides", {}),
             )
+        if self.evaluation is not None and completed and export is not None:
+            work_of = (self.evaluation, self.config, completed, export.id, self.store.exported())
+            if (document := round_document(*work_of)) is not None:
+                content = {**content, ROUND: document}
         published = self.store.publish(
             kind=kind,
             event_id=event_id or f"{self.store.branch}/{kind}",
@@ -314,6 +401,35 @@ class ManagedRun:
         )
         self._randomness = snapshot.randomness
         return published
+
+    def _is_exported(self, completed: int) -> bool:
+        if self.evaluation is not None:
+            return self.evaluation.definition.cadence.is_exported(completed)
+        return is_historical(completed)
+
+    def evaluate(self, may_begin: Callable[[], bool] = lambda: True) -> Progress:
+        """Play the pending games of the evaluation, and write the reports that are missing.
+
+        Uses exports only. The global random numbers are those of the published boundary
+        afterwards, also if this fails or is interrupted. ``may_begin`` is asked before each pair
+        of games, and those that are played then are finished.
+        """
+        self.store.require_writer()
+        if self.evaluation is None:
+            raise ControlError("this run was created without an evaluation, and none can be added")
+        environment = self._environment()
+        names = ("device", "torch", "threads", "machine", "processor", "revision", "is_dirty")
+        assert self._randomness is not None
+        with undisturbed(self._randomness, self._device):
+            return evaluate_pending(
+                self.store,
+                self.config,
+                self.evaluation,
+                self._device,
+                workers=self._workers,
+                may_begin=may_begin,
+                environment={name: environment[name] for name in names},
+            )
 
     def record_result(
         self, fixture: Fixture, content: Any, *, stop: str | None = None
@@ -334,9 +450,14 @@ class ManagedRun:
         # All of the latest ones exist until the next one is published.
         kept = {one for one in counts if is_milestone(one)} | set(counts[-RECOVERY - 1 :])
         agents = len(self.config.variants)
-        exports = sum(map(is_historical, counts)) * (self._network_bytes() + agents * AGENT_BYTES)
+        exports = sum(map(self._is_exported, counts))
+        exports *= self._network_bytes() + agents * AGENT_BYTES
         reports = generations * agents * REPORT_BYTES
-        return sum(map(self._snapshot_at_most, kept)) + exports + reports
+        games = 0
+        if self.evaluation is not None:
+            due = [self.completed] if self.control.pending else []
+            games = evaluation_bytes(self.evaluation, self.config, [*due, *counts])
+        return sum(map(self._snapshot_at_most, kept)) + exports + reports + games
 
     def _network_bytes(self) -> int:
         return 4 * sum(
@@ -388,6 +509,11 @@ class ManagedRun:
         trace: TracebackType | None,
     ) -> None:
         self.close()
+
+
+def evaluated_content(evaluation: RunEvaluation | None) -> dict[str, Any]:
+    """Return a part of the first event, so that a damaged ``run.json`` hides no evaluation."""
+    return {} if evaluation is None else {"evaluation": evaluation.to_record()}
 
 
 def _require_profile(

@@ -15,6 +15,7 @@ from rinchess_rl.checkpoint.branches import (
 )
 from rinchess_rl.checkpoint.control import ConflictError, Control, ControlError, Fixture
 from rinchess_rl.checkpoint.environment import use_strict_profile
+from rinchess_rl.checkpoint.evaluations import LimitError, Progress, report_files
 from rinchess_rl.checkpoint.files import BusyError
 from rinchess_rl.checkpoint.randomness import UnsupportedError
 from rinchess_rl.checkpoint.session import Completed, ManagedRun
@@ -38,8 +39,10 @@ __all__ = [
     "Control",
     "ControlError",
     "Fixture",
+    "LimitError",
     "ManagedRun",
     "NoSpaceError",
+    "Progress",
     "PublicationError",
     "Published",
     "RunStore",
@@ -51,6 +54,7 @@ __all__ = [
     "fork",
     "inspect",
     "recover",
+    "report_files",
     "survey",
     "use_strict_profile",
     "verify",

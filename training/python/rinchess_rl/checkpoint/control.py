@@ -1,13 +1,14 @@
 """What has to happen before the next generation, and why a run may have been stopped.
 
-This is the interface for the evaluation of phase IV-C.5. Nothing here evaluates anything, and
-no schedule is enabled. A fixture is one piece of work about one snapshot, named by a definition
-and an identifier that the evaluation chooses. Pending fixtures are committed together with the
-snapshot. Each result is committed once, together with what remains and with a decision to stop.
+This is the interface of ``evaluations``. Nothing here evaluates anything. A fixture is one piece
+of work about one snapshot, named by a definition and an identifier that the evaluation chooses.
+Pending fixtures are committed together with the snapshot. Each result is committed once, together
+with what remains and with a decision to stop.
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import Any
 
 from rinchess_rl.strict import StateError, items, record, table
@@ -48,7 +49,18 @@ class Fixture:
     @classmethod
     def from_record(cls, value: Any) -> "Fixture":
         """Read the result of ``to_record``. Raises ``StateError``."""
-        return cls(**record(value, "a fixture", snapshot=str, definition=str, fixture=str))
+        found = record(value, "a fixture", snapshot=str, definition=str, fixture=str)
+        return _shared(found["snapshot"], found["definition"], found["fixture"])
+
+
+@lru_cache(maxsize=4096)
+def _shared(snapshot: str, definition: str, fixture: str) -> Fixture:
+    """Return one object for equal fixtures.
+
+    Every commit of an evaluation repeats all of the work that remains, so a long history would
+    otherwise contain each fixture hundreds of times.
+    """
+    return Fixture(snapshot, definition, fixture)
 
 
 @dataclass(frozen=True, slots=True)

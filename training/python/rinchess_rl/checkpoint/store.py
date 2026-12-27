@@ -19,7 +19,7 @@ import json
 import os
 import secrets
 import shutil
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Container, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,6 +60,8 @@ EVENT_LIMIT = 64 << 20
 IDENTITY = "run.json"
 HEAD = "HEAD"
 SUMMARY = "generations.jsonl"
+CARRIED = "carried"
+"""The part of the first event with the exports and results that came from a source."""
 _DIRECTORIES = ("commits", "events", "snapshots", "exports", "staging")
 
 
@@ -85,6 +87,36 @@ class Published:
     commit: Commit
     warnings: tuple[str, ...]
     """What failed afterwards. It can be done again at any time."""
+
+
+@dataclass(frozen=True, slots=True)
+class StoredResult:
+    """The content of a published result."""
+
+    fixture: Fixture
+    result: Any
+    stop: str | None
+    telemetry: Any
+    """What it took, which does not belong to the result, or ``None``."""
+    created: str
+    """When it was published first, in UTC."""
+
+    def to_record(self) -> dict[str, Any]:
+        """Return plain data for ``from_record``."""
+        return {
+            "fixture": self.fixture.to_record(),
+            "result": self.result,
+            "stop": self.stop,
+            "telemetry": self.telemetry,
+            "created": self.created,
+        }
+
+    @classmethod
+    def from_record(cls, value: Any) -> Self:
+        """Read the result of ``to_record``. Raises ``StateError``."""
+        if type(value) is not dict or value.keys() != set(cls.__slots__):
+            raise StateError("a result that was carried is damaged")
+        return cls(**{**value, "fixture": Fixture.from_record(value["fixture"])})
 
 
 def new_id(kind: str, number: int) -> str:
@@ -123,6 +155,7 @@ class RunStore:
         """Called with a name after each step of a publication. Tests fail or end here."""
         self._problem: str | None = None
         self._results = self._known_results()
+        self._carried_content: dict[str, list[Any]] | None = None
 
     # Opening
 
@@ -214,7 +247,7 @@ class RunStore:
     def leftovers(self) -> list[str]:
         """Return what earlier attempts left. It means nothing, and nobody removes it."""
         known = {one.snapshot.id for one in self._history}
-        known |= {one.export.id for one in self._history if one.export is not None}
+        known |= {one.id for one in self.exported().values()}
         return [
             f"{place}/{name}"
             for place in ("snapshots", "exports", "staging")
@@ -228,6 +261,57 @@ class RunStore:
     def export(self, reference: Reference) -> Path:
         """Return the directory of an export."""
         return self.directory / "exports" / reference.id
+
+    def exported(self) -> dict[int, Reference]:
+        """Return all sets of exports by their completed generations, also those of a source."""
+        found = {
+            row["completed"]: Reference.from_record(row["export"])
+            for row in self._carried()["exports"]
+        }
+        return found | {
+            one.completed: one.export for one in self._history if one.export is not None
+        }
+
+    def stored_results(self, fixtures: Container[Fixture]) -> dict[Fixture, StoredResult]:
+        """Return the content of some results that this directory has, in their order.
+
+        The content of others may only be known by its hash, after a recovery.
+        """
+        found = {}
+        for row in self._carried()["results"]:
+            one = StoredResult.from_record(row)
+            if self._results.get(one.fixture) != _result_digest(one.result, one.stop):
+                raise StateError(f"the carried result of {one.fixture} is another one")
+            if one.fixture in fixtures:
+                found[one.fixture] = one
+        for commit in self._history:
+            fixture = commit.event.fixture
+            if fixture is None or fixture not in fixtures:
+                continue
+            content = self.event(commit)
+            one = StoredResult(
+                fixture,
+                content["result"],
+                content["stop"],
+                content.get("telemetry"),
+                commit.created,
+            )
+            if commit.event.result != _result_digest(one.result, one.stop):
+                raise StateError(f"the result of {fixture} has another hash than its commit")
+            found[fixture] = one
+        return found
+
+    def _carried(self) -> dict[str, list[Any]]:
+        """Return what a recovery or a fork took from its source, besides the state."""
+        if self._carried_content is None:
+            content = {}
+            if self._history and self._history[0].event.kind in INITIAL[1:]:
+                content = self.event(self._history[0]).get(CARRIED, {})
+            self._carried_content = {
+                name: items(content.get(name, []), f"carried {name}", dict)
+                for name in ("exports", "results")
+            }
+        return self._carried_content
 
     def event(self, commit: Commit) -> Any:
         """Return the content of an event. Raises ``StateError``."""
@@ -258,10 +342,13 @@ class RunStore:
         completed: int | None = None,
         snapshot: Draft | None = None,
         export: Draft | None = None,
+        carried: Sequence[Draft] = (),
         fixture: Fixture | None = None,
         result: str | None = None,
     ) -> Published:
         """Publish one step completely or not at all.
+
+        ``carried`` are exports of a source, which the content has to name.
 
         Without a snapshot, the step is about the snapshot of the last one. After any failure,
         the session has ended, and the run has to be opened again.
@@ -273,7 +360,8 @@ class RunStore:
         if snapshot is None and parent is None:
             raise StateError("the first commit needs a snapshot")
         event_data = dumps(content)
-        written = sum(one.bytes() for one in (snapshot, export) if one) + len(event_data)
+        written = sum(one.bytes() for one in (snapshot, export, *carried) if one)
+        written += len(event_data)
         self.require_space(written)
         commit: Commit | None = None
         is_replacing = False
@@ -284,6 +372,8 @@ class RunStore:
             for name, draft in (("snapshots", snapshot), ("exports", export)):
                 if draft is not None:
                     references[name] = self._place(name, draft)
+            for draft in carried:
+                self._place("exports", draft)
             number = 0 if parent is None else parent.sequence + 1
             count = completed if completed is not None else (parent.completed if parent else 0)
             name = new_id("c", number)
@@ -322,7 +412,9 @@ class RunStore:
         if fixture is not None and result is not None:
             self._results[fixture] = result
         self._step("published")
-        return Published(commit, tuple(self.tidy()))
+        # A result adds no report. The summary of a long run is large, and one round has hundreds
+        # of results, so reading it after each of them would take longer than the games.
+        return Published(commit, tuple(self.tidy(has_reports=kind != "result")))
 
     def _place(self, kind: str, draft: Draft) -> Reference:
         """Write and check a bundle, and give it its final name."""
@@ -406,9 +498,16 @@ class RunStore:
     # Control
 
     def record_result(
-        self, fixture: Fixture, content: Any, *, stop: str | None = None
+        self,
+        fixture: Fixture,
+        content: Any,
+        *,
+        stop: str | None = None,
+        telemetry: Any = None,
     ) -> Published | None:
         """Publish the result of a pending fixture, and perhaps a decision to stop, as one step.
+
+        ``telemetry`` is stored next to it. It may differ when somebody tries again.
 
         Returns ``None`` if exactly this result is already there, with the same decision.
         Another one for the same fixture is a ``ConflictError``: what was published first counts,
@@ -416,7 +515,7 @@ class RunStore:
         """
         self.require_writer()
         # The decision is a part of it: a retry with another one must not be ignored.
-        result = _digest(dumps({"result": content, "stop": stop}))
+        result = _result_digest(content, stop)
         if fixture in self._results:
             if self._results[fixture] == result:
                 return None
@@ -427,10 +526,13 @@ class RunStore:
         control = control.without(fixture)
         if stop is not None:
             control = _stopped(control, stop)
+        event = {"fixture": fixture.to_record(), "result": content, "stop": stop}
+        if telemetry is not None:
+            event["telemetry"] = telemetry
         return self.publish(
             kind="result",
             event_id=result_event(self.branch, fixture),
-            content={"fixture": fixture.to_record(), "result": content, "stop": stop},
+            content=event,
             control=control,
             fixture=fixture,
             result=result,
@@ -486,10 +588,16 @@ class RunStore:
         control = self.head.control
         return retained(self._history, control.pins, (one.snapshot for one in control.pending))
 
-    def tidy(self) -> list[str]:
-        """Do what can be done again at any time. Failures are warnings, not errors."""
+    def tidy(self, *, has_reports: bool = True) -> list[str]:
+        """Do what can be done again at any time. Failures are warnings, not errors.
+
+        Without ``has_reports``, the summary is left as it is.
+        """
         warnings = []
-        for name, task in (("the summary", self.write_summary), ("old snapshots", self.prune)):
+        tasks: list[tuple[str, Callable[[], list[str] | None]]] = [("old snapshots", self.prune)]
+        if has_reports:
+            tasks.insert(0, ("the summary", self.write_summary))
+        for name, task in tasks:
             try:
                 warnings += [f"{name}: {text}" for text in task() or ()]
             except (OSError, StateError, BusyError) as error:
@@ -571,6 +679,10 @@ class RunStore:
 
 def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _result_digest(content: Any, stop: str | None) -> str:
+    return _digest(dumps({"result": content, "stop": stop}))
 
 
 def _stopped(control: Control, reason: str) -> Control:
