@@ -33,8 +33,9 @@ from the approach and not from the rules implementation.
 - **Phase IV-B, the networks**, is complete: a relational transformer that estimates the
   value of every legal action, a baseline, and the variants for planned comparisons.
 - **Phase IV-C, learning from games**, has begun: one learner with exact targets and
-  checks, and a replay memory for each agent with generated starting positions. Nothing
-  plays or trains with networks yet.
+  checks, a replay memory for each agent with generated starting positions, and a fixed
+  population of four agents that play each other and learn from it. So far it only ran
+  in short tests.
 
 The networks are not trained. There is also no parallel search, opening book, or endgame
 tablebase.
@@ -66,7 +67,7 @@ rinchess/
 
 `rinchess-uci` and `rinchess-arena` depend on `rinchess-search`, and all of them on
 `rinchess-core`. `rinchess-rl` depends only on the core. The design is explained in one
-document per crate, and two for the Python package:
+document per crate, and four for the Python package:
 
 - [crates/rinchess-core/ARCHITECTURE.md](crates/rinchess-core/ARCHITECTURE.md),
 - [crates/rinchess-search/ARCHITECTURE.md](crates/rinchess-search/ARCHITECTURE.md),
@@ -75,8 +76,10 @@ document per crate, and two for the Python package:
   with the tournament rules and the statistics,
 - [crates/rinchess-rl/ARCHITECTURE.md](crates/rinchess-rl/ARCHITECTURE.md), with the
   episodes, the tensor contract, and the dataset format,
-- [training/ARCHITECTURE.md](training/ARCHITECTURE.md), with the networks, and
-  [training/LEARNING.md](training/LEARNING.md), with the learner.
+- [training/ARCHITECTURE.md](training/ARCHITECTURE.md), with the networks,
+  [training/LEARNING.md](training/LEARNING.md), with the learner,
+- [training/REPLAY.md](training/REPLAY.md), with starts and replay memories, and
+  [training/POPULATION.md](training/POPULATION.md), with the four agents and their generations.
 
 ## Playing against RinChess
 

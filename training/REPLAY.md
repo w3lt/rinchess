@@ -4,8 +4,8 @@ This document defines where training games start, what is kept of them, and whic
 learner gets back. The rules of an episode are in
 [the contract](../crates/rinchess-rl/ARCHITECTURE.md), the update in [LEARNING.md](LEARNING.md).
 
-This is phase IV-C.2. There is still no population runner, no exploration, no checkpoint of a
-memory, and no training run. **No network was trained to play chess**, and nothing here says how
+This is phase IV-C.2. [POPULATION.md](POPULATION.md) describes the agents that play these games.
+There is still no checkpoint of a memory. **No network was trained to play chess**, and nothing here says how
 well anybody plays.
 
 | Module | Responsibility |
@@ -137,7 +137,7 @@ partner a game favors one color. Whoever plays a generation must therefore compa
 {episode.id for episode in episodes} == {game.id for game in pair_games(starts)}
 ```
 
-`examples/replay_check.py` does this, and the population runner of phase IV-C.3 will have to.
+`examples/replay_check.py` and the runner in `rinchess_rl.population` do this.
 
 ## Memories
 

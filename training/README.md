@@ -8,8 +8,9 @@ exact meaning of episodes, arrays, and datasets is defined in
 The networks that estimate the value of every legal action are in `rinchess_rl.model`, and
 [ARCHITECTURE.md](ARCHITECTURE.md) defines them. `rinchess_rl.learning` updates one network
 from transitions, see [LEARNING.md](LEARNING.md). `rinchess_rl.replay` plans where games start,
-records them, and draws transitions for each agent, see [REPLAY.md](REPLAY.md). No network is
-trained yet.
+records them, and draws transitions for each agent, see [REPLAY.md](REPLAY.md).
+`rinchess_rl.population` lets four agents play each other and learn from it, see
+[POPULATION.md](POPULATION.md). No network is trained yet.
 
 ## Setup
 
@@ -27,7 +28,7 @@ Run the second command again after changes to Rust code and after every `uv sync
 removes the extension.
 
 PyTorch is optional. Only `rinchess_rl.tensors`, `rinchess_rl.model`,
-`rinchess_rl.learning`, and `rinchess_rl.replay` import it. For an installation without it
+`rinchess_rl.learning`, `rinchess_rl.replay`, and `rinchess_rl.population` import it. For an installation without it
 and without all tools, build a wheel, because `maturin develop` would install them again:
 
 ```sh
@@ -642,6 +643,7 @@ uv run --locked mypy
 | `python/rinchess_rl/model/` | the networks, see [ARCHITECTURE.md](ARCHITECTURE.md) |
 | `python/rinchess_rl/learning/` | the learner, see [LEARNING.md](LEARNING.md) |
 | `python/rinchess_rl/replay/` | replay memories and starts, see [REPLAY.md](REPLAY.md) |
+| `python/rinchess_rl/population/` | four agents and their generations, see [POPULATION.md](POPULATION.md) |
 | `configs/` | datasets and opening families for training |
 | `examples/` | random play, exact small games, and the checks of devices |
 | `benchmarks/` | measurements |
