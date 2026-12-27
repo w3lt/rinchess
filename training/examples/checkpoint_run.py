@@ -1,15 +1,19 @@
 r"""Train in portions that survive the end of the process. Nothing starts without being asked.
 
-    python examples/checkpoint_run.py create results/runs/first --config pilot --device mps \
-        --generations 5 --minutes 120
+    python examples/checkpoint_run.py create results/runs/first --config pilot8 --device mps \
+        --generations 5 --minutes 240
     python examples/checkpoint_run.py resume results/runs/first --device mps \
-        --generations 5 --minutes 120
+        --generations 5 --minutes 240
     python examples/checkpoint_run.py inspect results/runs/first
     python examples/checkpoint_run.py verify results/runs/first
     python examples/checkpoint_run.py recover results/runs/first results/runs/second \
         --snapshot s00000004-0123456789ab --reason "the last one is damaged"
     python examples/checkpoint_run.py fork results/runs/first results/runs/warmer \
-        --run warmer --reason "less noise for delta" --schedule delta=free
+        --run warmer --reason "less noise for delta1" --schedule delta1=free
+
+``pilot8`` has eight instances and ``pilot`` the four agents ``alpha``, ``beta``, ``gamma``, and
+``delta``. All other commands read from the directory which of them a run is, and nothing turns one
+into the other.
 
 ``--generations`` counts **additional** completed generations, and 0 only opens the run.
 ``--minutes`` is looked at between two generations, with the time for writing: another one begins
@@ -32,7 +36,7 @@ import device_check  # Also forbids moving operations to the CPU silently.
 import numpy as np
 import torch
 from model_check import ignores_bias
-from population_run import configuration, describe, is_tracked_place, positive
+from population_run import CONFIGURATIONS, configuration, describe, is_tracked_place, positive
 from rinchess_rl.checkpoint import (
     BusyError,
     ControlError,
@@ -224,7 +228,7 @@ def main() -> None:
         one.add_argument("--workers", type=int, help="threads that play chess")
         one.add_argument("--strict", action="store_true", help="repeat every bit; only on the CPU")
         if name == "create":
-            one.add_argument("--config", choices=("smoke", "pilot"), required=True)
+            one.add_argument("--config", choices=CONFIGURATIONS, required=True)
             one.add_argument("--seed", type=int, default=0)
             one.add_argument("--all-free", action="store_true", help="the control")
             one.add_argument("--explicit-claims", action="store_true", help="claims are actions")

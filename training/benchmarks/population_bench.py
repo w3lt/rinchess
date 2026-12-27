@@ -5,6 +5,11 @@ of the three architectures, and one small generation of games with at most 40 pl
 planning to learning. ``--full`` also plays one complete generation of the pilot, 240 games with
 at most 400 plies, without learning from it. That takes minutes and is no training run.
 
+``--profile pilot8`` measures the same for eight instances. Its small generation has 56 games.
+Then all 560 games of the real schedule are begun in the usual 240 slots and cut off after 12
+plies, without learning, to see how many rows one evaluation gets. That is no generation of the
+pilot, and ``--quick`` never plays one.
+
 Every device is synchronized before and after a measurement. All seeds are 0 and the networks are
 new, so nothing here says how fast or how well an agent learns.
 """
@@ -12,6 +17,7 @@ new, so nothing here says how fast or how well an agent learns.
 import argparse
 import json
 import sys
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -28,7 +34,9 @@ from rinchess_rl.population import (
     PILOT_VARIANTS,
     Population,
     PopulationConfig,
+    Tournament,
     manifest,
+    pilot8_config,
 )
 from rinchess_rl.population.collect import NetworkActor
 from rinchess_rl.replay import GameRules, ReplayConfig, Source, StartConfig
@@ -55,6 +63,32 @@ SMALL = PopulationConfig(
 """24 games and about three updates of each agent."""
 GENERATION = PopulationConfig(run="bench", seed=0, label="benchmark")
 """The pilot, whose first generation is still warm-up."""
+
+
+SMALL8 = pilot8_config(
+    run="bench",
+    seed=0,
+    label="benchmark",
+    tournament=Tournament({Source.STANDARD: 1}, {Source.RANDOM: 1}),
+    rules=SMALL.rules,
+    starts=StartConfig(quotas={Source.STANDARD: 1, Source.RANDOM: 1}),
+    replay=SMALL.replay,
+    warmup=0,
+    replay_ratio=Fraction(1, 2),
+)
+"""56 games and about four updates of each instance."""
+GENERATION8 = pilot8_config(run="bench", seed=0, label="benchmark")
+SCHEDULE8 = replace(GENERATION8, rules=replace(GENERATION8.rules, max_plies=12), warmup=10**9)
+"""All games of a generation of the pilot, but only their first plies, and no updates."""
+
+
+@dataclass(frozen=True)
+class Case:
+    """What is measured for one experiment."""
+
+    small: PopulationConfig
+    generation: PopulationConfig
+    schedule: PopulationConfig | None = None
 
 
 def positions(rows: int) -> Observation:
@@ -137,9 +171,14 @@ def generation(bench: Bench, key: str, title: str, config: PopulationConfig) -> 
         f"\n{games['games']} games, {games['plies']} plies, {insertions} insertions, "
         f"{steps} updates of each agent, "
         f"{found['plies_per_second_of_collection']:,.0f} plies per second of collection\n"
-        f"rows of {games['evaluations']} evaluations: {games['evaluated_rows_histogram']}\n"
+        f"rows of {games['evaluations']} evaluations: {games['evaluated_rows_histogram']}, "
+        f"{games['evaluated_rows'] / games['evaluations']:.1f} on average, with "
+        f"{config.slots} slots and at most {config.inference_batch}\n"
         f"endings: {games['endings']}"
     )
+    for name in ("device_allocated", "device_reserved"):
+        if found["memory"][name] is not None:
+            print(f"{name} apart from the process: {found['memory'][name] / 2**20:,.0f} MiB")
     bench.summary[key] = found
 
 
@@ -149,6 +188,9 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--quick", action="store_true")
     mode.add_argument("--full", action="store_true")
+    parser.add_argument(
+        "--profile", choices=("pilot", "pilot8"), default="pilot", help="four agents, or eight"
+    )
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--seconds", type=float, default=1.0, help="for each measurement")
     parser.add_argument("--json", type=Path, help="also write all numbers to this file")
@@ -169,14 +211,20 @@ def main() -> None:
     attention(bench)
     inference(bench)
     updates(bench)
-    generation(bench, "small", "A small generation, with updates", SMALL)
+    case = Case(SMALL, GENERATION)
+    if options.profile == "pilot8":
+        case = Case(SMALL8, GENERATION8, SCHEDULE8)
+    generation(bench, "small", "A small generation, with updates", case.small)
+    if case.schedule is not None:
+        title = "All games of the schedule, cut off after 12 plies, without updates"
+        generation(bench, "schedule", title, case.schedule)
     if options.full:
         title = "The first generation of the pilot, warm-up without updates"
-        generation(bench, "pilot", title, GENERATION)
+        generation(bench, options.profile, title, case.generation)
     print(f"\npeak resident memory of the process: {resident() / 2**20:,.0f} MiB")
     if options.json:
         bench.summary["host"] = {
-            "manifest": manifest(SMALL, device),
+            "manifest": manifest(case.small, device),
             "processor": processor(),
             "has_bias_defect": has_defect,
             "peak_resident": resident(),

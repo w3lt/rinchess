@@ -1,7 +1,10 @@
 r"""Run a finite number of generations of the population. Nothing starts without being asked.
 
-    python examples/population_run.py --config pilot --device mps --generations 5 --minutes 120 \
+    python examples/population_run.py --config pilot8 --device mps --generations 5 --minutes 240 \
         --output results/population/first
+
+``pilot8`` is the experiment with eight instances, and ``pilot`` the earlier one with four agents.
+``smoke8`` and ``smoke`` are short tests of them.
 
 ``--generations`` and ``--minutes`` are both needed. The time is only looked at between two
 generations: the next one begins if one as long as the last one would still fit. So a generation
@@ -26,15 +29,20 @@ import device_check  # Also forbids moving operations to the CPU silently.
 import torch
 from model_check import ignores_bias
 from rinchess_rl.population import (
-    AGENTS,
     ALL_FREE,
+    EIGHT_FREE,
     EXPLICIT_RULES,
     Population,
     PopulationConfig,
     manifest,
+    pilot8_config,
     save_exported,
+    smoke8_config,
     smoke_config,
 )
+
+CONFIGURATIONS = ("pilot8", "smoke8", "pilot", "smoke")
+"""The names of all runs, first those with eight instances."""
 
 
 def positive(text: str) -> float:
@@ -72,11 +80,12 @@ def describe(found: dict[str, Any]) -> str:
         f"  insertions {budget['cumulative_insertions']} of {budget['warmup']}, "
         f"{budget['completed_steps_per_learner']} updates of each agent",
     ]
+    width = max(5, *map(len, found["agents"]))
     for name, agent in found["agents"].items():
         policy, learning = agent["policy"], agent["learning"]
         share = (policy["entropy_share_of_uniform"] or {}).get("mean", math.nan)
         line = (
-            f"  {name:5} {agent['variant']:11} epsilon {policy['epsilon']:.3f}, "
+            f"  {name:{width}} {agent['variant']:11} epsilon {policy['epsilon']:.3f}, "
             f"T {policy['temperature']:.3f}, entropy {share:.1%} of uniform"
         )
         if learning["steps"]:
@@ -93,18 +102,20 @@ def describe(found: dict[str, Any]) -> str:
 def configuration(options: argparse.Namespace) -> PopulationConfig:
     """Return the configuration that was asked for."""
     changes: dict[str, Any] = {}
+    is_eight = options.config in ("pilot8", "smoke8")
     if options.all_free:
-        changes["variants"] = ALL_FREE
+        changes["variants"] = EIGHT_FREE if is_eight else ALL_FREE
     if options.explicit_claims:
         changes["rules"] = EXPLICIT_RULES
-    if options.config == "smoke":
+    if options.config in ("smoke", "smoke8"):
         if options.explicit_claims:
             raise SystemExit("--explicit-claims is a choice for the pilot")
-        return smoke_config(seed=options.seed, **changes)
-    names = ["pilot", *(["all-free"] if options.all_free else [])]
+        return (smoke8_config if is_eight else smoke_config)(seed=options.seed, **changes)
+    names = [options.config, *(["all-free"] if options.all_free else [])]
     names += ["explicit-claims"] if options.explicit_claims else []
     label = "-".join(names)
-    return PopulationConfig(run=label, seed=options.seed, label=label, **changes)
+    make = pilot8_config if is_eight else PopulationConfig
+    return make(run=label, seed=options.seed, label=label, **changes)
 
 
 def run(population: Population, options: argparse.Namespace) -> None:
@@ -121,7 +132,7 @@ def run(population: Population, options: argparse.Namespace) -> None:
         with (options.output / "generations.jsonl").open("a") as file:
             file.write(report.document + "\n")
         if options.export:
-            for name in AGENTS:
+            for name in population.config.variants:
                 save_exported(population.exported(name), options.output / f"{name}.pt")
         print(describe(report.to_dict()), flush=True)
 
@@ -131,7 +142,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--config", choices=("smoke", "pilot"), required=True)
+    parser.add_argument("--config", choices=CONFIGURATIONS, required=True)
     parser.add_argument("--generations", type=count, required=True, help="at most this many")
     parser.add_argument("--minutes", type=positive, required=True, help="begin none after this")
     parser.add_argument("--output", type=Path, required=True, help="a new directory")
