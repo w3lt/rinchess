@@ -6,13 +6,21 @@ source as it is, and what they write does not depend on it any more.
 """
 
 import copy
+import hashlib
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from rinchess_rl.checkpoint.bundle import MANIFEST, Draft, check_bundle, read_bundle, read_manifest
+from rinchess_rl.checkpoint.bundle import (
+    MANIFEST,
+    MANIFEST_LIMIT,
+    Draft,
+    check_bundle,
+    read_bundle,
+    read_manifest,
+)
 from rinchess_rl.checkpoint.control import Control, ControlError
 from rinchess_rl.checkpoint.evaluations import (
     carried_results,
@@ -22,6 +30,7 @@ from rinchess_rl.checkpoint.evaluations import (
     verify_rounds,
 )
 from rinchess_rl.checkpoint.exports import draft_export
+from rinchess_rl.checkpoint.files import read_file
 from rinchess_rl.checkpoint.records import Commit, Reference
 from rinchess_rl.checkpoint.retention import is_historical
 from rinchess_rl.checkpoint.session import (
@@ -124,10 +133,16 @@ def recover(source: Path, target: Path, selector: str, reason: str, **options: A
         evaluation = _evaluation_until(source, commit)
         content = evaluated_content(evaluation)
         carried: list[Draft] = []
+        found_by_manifest: dict[int, Reference] = {}
         if evaluation is not None:
             known = _view_until(source, commit)
             runs = {config.run, *(one.run for one in snapshot.state.ancestry)}
-            carried, exports = _copied_exports(known, evaluation, commit.completed, runs)
+            exported = known.exported()
+            if gap is not None:
+                needed = needed_exports(evaluation, commit.completed)
+                found_by_manifest = _exports_by_manifest(source, set(needed) - set(exported), runs)
+                exported |= found_by_manifest
+            carried, exports = _copied_exports(known, exported, evaluation, commit.completed, runs)
             found_results = carried_results(known, evaluation, commit.completed)
             content[CARRIED] = {"exports": exports, "results": found_results}
         receipt: dict[str, Any] = {
@@ -142,6 +157,10 @@ def recover(source: Path, target: Path, selector: str, reason: str, **options: A
             "dropped_pins": sorted(commit.control.pins.keys() - {commit.snapshot.id}),
             "overrides": _overrides_of(source),
         }
+        if found_by_manifest:
+            receipt["exports_by_manifest"] = {
+                str(count): one.to_record() for count, one in sorted(found_by_manifest.items())
+            }
         control = replace(
             commit.control,
             pins={n: text for n, text in commit.control.pins.items() if n == commit.snapshot.id},
@@ -212,6 +231,11 @@ def _view_until(source: Path, last: Commit) -> RunStore:
             history.append(read_commit(source, history[-1].parent))
         except StateError:
             break  # The receipt names the gap.
+    if len(history) > 1 and history[-1].event.kind in ("recovery", "fork"):
+        try:
+            read_event(source, history[-1])
+        except StateError:
+            history.pop()  # What it carried is unknown too.
     return RunStore(source, {}, "", history[::-1], [], is_writer=False)
 
 
@@ -249,10 +273,14 @@ def _evaluation_until(source: Path, last: Commit) -> RunEvaluation | None:
 
 
 def _copied_exports(
-    store: RunStore, evaluation: RunEvaluation, completed: int, runs: set[str]
+    store: RunStore,
+    exported: Mapping[int, Reference],
+    evaluation: RunEvaluation,
+    completed: int,
+    runs: set[str],
 ) -> tuple[list[Draft], list[dict[str, Any]]]:
     """Return byte for byte copies of the exports that a new directory needs, and their names."""
-    exported, needed = store.exported(), needed_exports(evaluation, completed)
+    needed = needed_exports(evaluation, completed)
     require_exports(store.directory, exported, needed)
     drafts, rows = [], []
     for count in needed:
@@ -263,6 +291,32 @@ def _copied_exports(
         drafts.append(_copy(reference, manifest, files))
         rows.append({"completed": count, "export": reference.to_record()})
     return drafts, rows
+
+
+def _exports_by_manifest(
+    source: Path, needed: Collection[int], runs: set[str]
+) -> dict[int, Reference]:
+    """Return exports that only commits before a gap in the history could name.
+
+    A set says itself which run and boundary it is from, and its manifest has the checksums of all
+    of its files. Whoever recovers finds in the receipt which ones were identified like this.
+    Raises ``StateError`` if two sets could be meant.
+    """
+    found: dict[int, list[Reference]] = {}
+    for place in sorted((source / "exports").iterdir()):
+        try:
+            data = read_file(place / MANIFEST, MANIFEST_LIMIT)
+            reference = Reference(place.name, hashlib.sha256(data).hexdigest())
+            manifest = read_manifest(place, reference)
+        except (OSError, StateError):
+            continue
+        if manifest.get("completed") in needed and manifest.get("run") in runs:
+            found.setdefault(manifest["completed"], []).append(reference)
+    for count, references in found.items():
+        if len(references) > 1:
+            names = [one.id for one in references]
+            raise StateError(f"it is uncertain which of {names} is the export of C = {count}")
+    return {count: one for count, (one,) in found.items()}
 
 
 def _copy(reference: Reference, manifest: Mapping[str, Any], files: Mapping[str, bytes]) -> Draft:
@@ -373,7 +427,7 @@ def fork(
         carried: list[Draft] = []
         if evaluation is not None:
             carried, exports = _copied_exports(
-                parent, evaluation, commit.completed, {*used, config.run}
+                parent, parent.exported(), evaluation, commit.completed, {*used, config.run}
             )
             content[CARRIED] = {"exports": exports}
         receipt: dict[str, Any] = {

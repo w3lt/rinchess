@@ -39,6 +39,7 @@ from rinchess_rl.evaluation.score import SIGNAL_ROUNDS
 from rinchess_rl.learning.agent import Agent
 from rinchess_rl.population.collect import Actor, Clock, NetworkActor
 from rinchess_rl.population.config import PopulationConfig
+from rinchess_rl.population.runner import fingerprint
 from rinchess_rl.population.storage import ExportedAgent, import_state
 from rinchess_rl.population.telemetry import synchronizer
 from rinchess_rl.strict import StateError, dumps, loads
@@ -167,7 +168,6 @@ def load_contestants(
             raise StateError(f"it is another set: {wrong}")
         if manifest["completed"] != completed or about["agents"].keys() != config.variants.keys():
             raise StateError("it has other agents")
-        digests = {row["path"]: row["sha256"] for row in manifest["files"]}
         models, found = config.models(), {}
         for name in config.variants:
             state = torch.load(
@@ -185,7 +185,7 @@ def load_contestants(
                 run=manifest["run"],
                 export=reference.id,
                 export_sha256=reference.sha256,
-                weights_sha256=digests[f"{name}.pt"],
+                weights_sha256=fingerprint(one.agent),
                 variant=one.variant.name,
                 updates=one.updates,
             )
@@ -242,8 +242,9 @@ def evaluate_pending(
         plan = fixtures_of(
             plan_of(evaluation, config, head.completed), definition.name, head.snapshot.id
         )
-        _require_plan(plan, pending, store.results())
-        remaining = [pairing for fixture, pairing in plan.items() if fixture in set(pending)]
+        _require_plan(plan, pending, store.results(), has_gap=_has_gap(store, head.completed))
+        waiting = set(pending)
+        remaining = [pairing for fixture, pairing in plan.items() if fixture in waiting]
         fixtures = {pairing: fixture for fixture, pairing in plan.items()}
         with clock.phase("loading"):
             now = _Side.load(store, config, head.completed, device, definition.rules.perspective)
@@ -329,8 +330,21 @@ class _Side:
         )
 
 
+def _has_gap(store: RunStore, completed: int) -> bool:
+    """Return whether some results of a round were lost, because it was recovered without them.
+
+    Then the pending work still says what remains, and the report says what is unknown.
+    """
+    receipt, first = store.identity.get("receipt") or {}, store.history[0]
+    return receipt.get("history_gap") is not None and first.completed == completed
+
+
 def _require_plan(
-    plan: Mapping[Fixture, Pairing], pending: Sequence[Fixture], results: Mapping[Fixture, str]
+    plan: Mapping[Fixture, Pairing],
+    pending: Sequence[Fixture],
+    results: Mapping[Fixture, str],
+    *,
+    has_gap: bool = False,
 ) -> None:
     """Raise ``StateError`` unless each planned pair is either pending or has a result."""
     waiting, done = set(pending), {one for one in plan if one in results}
@@ -339,7 +353,7 @@ def _require_plan(
             f"{len(foreign)} pending fixtures do not belong to this evaluation, such as "
             f"{foreign[0].fixture!r} of {foreign[0].definition!r}"
         )
-    if waiting & done or waiting | done != plan.keys():
+    if waiting & done or (waiting | done != plan.keys() and not has_gap):
         raise StateError("the pending work and the results are not those of the plan")
 
 
@@ -579,7 +593,9 @@ def verify_rounds(store: RunStore, config: PopulationConfig, evaluation: RunEval
                 raise StateError(f"C = {completed} was published with other games than it needs")
         fixtures = fixtures_of(plan, definition.name, commit.snapshot.id)
         own = [one for one in pending if one.snapshot == commit.snapshot.id]
-        _require_plan(fixtures, own, results)
+        if commit.event.kind == "recovery" and not own and not fixtures.keys() & results.keys():
+            continue  # The source was a fork that began here, or its results are not known.
+        _require_plan(fixtures, own, results, has_gap=_has_gap(store, completed))
         found = []
         for fixture, stored in store.stored_results(fixtures).items():
             result = PairResult.from_document(stored.result)

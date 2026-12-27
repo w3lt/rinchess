@@ -111,7 +111,7 @@ class Side:
     export_sha256: str
     """Of the manifest of the whole set."""
     weights_sha256: str
-    """Of the file of this agent."""
+    """Of the numbers of this agent. Files with equal numbers can differ."""
     variant: str
     updates: int
 
