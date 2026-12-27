@@ -5,6 +5,7 @@ report says is computed from results, so a report can be lost and made again.
 """
 
 import hashlib
+import math
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
@@ -238,3 +239,16 @@ def check_games(
             for one in game.opening
         ):
             raise StateError(f"{label} does not say how its opening was chosen")
+        if not all(map(_is_possible, game.opening)):
+            raise StateError(f"{label} has impossible numbers about its opening")
+
+
+def _is_possible(one: DrawnPly) -> bool:
+    """Allow much more than rounding, because a game must never be refused for that."""
+    rounding = 1e-6
+    if one.legal < 1:
+        return False
+    if one.probability is None or one.entropy is None:
+        return True
+    most = math.log(one.legal)
+    return 0 < one.probability <= 1 + rounding and -rounding <= one.entropy <= most + rounding

@@ -228,6 +228,10 @@ def check(options: argparse.Namespace) -> None:
     )
     if found.evaluated:
         print(f"all games of {found.evaluated} evaluated pairs were played again too")
+    for name in found.reports_to_make:
+        print(
+            f"  the report {name} is missing or damaged; resume with --generations 0 makes it again"
+        )
 
 
 def go_back(options: argparse.Namespace) -> None:

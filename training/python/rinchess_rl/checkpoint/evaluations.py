@@ -13,7 +13,7 @@ import secrets
 import shutil
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,6 +32,7 @@ from rinchess_rl.evaluation.report import (
     ReportSource,
     Round,
     build_report,
+    report_names,
 )
 from rinchess_rl.evaluation.results import PairResult, Side, check_games
 from rinchess_rl.evaluation.schedule import Contestant, Pairing, plan_round
@@ -42,7 +43,7 @@ from rinchess_rl.population.config import PopulationConfig
 from rinchess_rl.population.runner import fingerprint
 from rinchess_rl.population.storage import ExportedAgent, import_state
 from rinchess_rl.population.telemetry import synchronizer
-from rinchess_rl.strict import StateError, dumps, loads
+from rinchess_rl.strict import NUMBER, StateError, dumps, loads
 
 REPORTS = "reports"
 MANIFEST = "manifest.json"
@@ -59,6 +60,8 @@ RESULT_BYTES = 4_000
 """The most that the commit of a pair and its event need apart from the games."""
 REPORT_BYTES = 1 << 19
 """The most that the tables of a report need."""
+REPORT_LIMIT = 1 << 28
+"""The largest file of a report that is read."""
 
 
 class LimitError(ControlError):
@@ -200,6 +203,53 @@ def frozen_actor(agent: Agent, device: torch.device, perspective: str) -> Networ
     return NetworkActor(agent.to(device).eval().requires_grad_(False), perspective)
 
 
+# Results
+
+
+def read_result(
+    fixture: Fixture, content: Any, config: PopulationConfig, evaluation: RunEvaluation
+) -> PairResult:
+    """Return a result after everything was checked that needs no export.
+
+    That is its form, what it is about, and both games by the rules. Raises ``StateError``.
+    """
+    result = PairResult.from_document(content)
+    found = (result.pairing.name, result.snapshot, result.definition, result.configuration)
+    names = (fixture.fixture, fixture.snapshot, evaluation.definition.name, config.identity())
+    if found != names or fixture.definition != evaluation.definition.name:
+        raise StateError(f"the result of {fixture.fixture} is about something else")
+    check_games([result], evaluation.definition, workers=1)
+    return result
+
+
+@dataclass(slots=True)
+class ResultChecker:
+    """Decides whether a result is the one of a fixture. ``record_result`` asks it every time.
+
+    It cannot know whether the networks would really choose these moves, because that would need
+    all games to be played again on the same device and in the same batches.
+    """
+
+    store: RunStore
+    config: PopulationConfig
+    evaluation: RunEvaluation
+    sides: dict[Contestant, Side] = field(default_factory=dict)
+    """Contestants whose exports were read already."""
+
+    def check(self, fixture: Fixture, content: Any) -> PairResult:
+        """Return a result, or raise ``StateError`` if anything about it is wrong."""
+        result = read_result(fixture, content, self.config, self.evaluation)
+        for who, side in zip(result.pairing.contestants, result.sides, strict=True):
+            if who not in self.sides:
+                found = load_contestants(self.store, self.config, who.completed)
+                self.sides |= {one: own for one, (_, own) in found.items()}
+            if (expected := self.sides[who]) != side:
+                if (side.export, side.export_sha256) != (expected.export, expected.export_sha256):
+                    raise StateError(f"{fixture.fixture} was played by agents of another export")
+                raise StateError(f"{fixture.fixture} was not played by the exported {who}")
+        return result
+
+
 # Playing
 
 
@@ -219,9 +269,7 @@ class Progress:
 
 
 def evaluate_pending(
-    store: RunStore,
-    config: PopulationConfig,
-    evaluation: RunEvaluation,
+    checker: ResultChecker,
     device: torch.device,
     *,
     workers: int | None = None,
@@ -233,6 +281,7 @@ def evaluate_pending(
     ``may_begin`` is asked before each pair, so somebody can stop in between without losing one.
     An error leaves everything pending that was not published, and nobody has lost because of it.
     """
+    store, config, evaluation = checker.store, checker.config, checker.evaluation
     store.require_writer()
     definition, progress = evaluation.definition, Progress()
     require_possible(evaluation, config, device.type)
@@ -248,6 +297,7 @@ def evaluate_pending(
         fixtures = {pairing: fixture for fixture, pairing in plan.items()}
         with clock.phase("loading"):
             now = _Side.load(store, config, head.completed, device, definition.rules.perspective)
+            checker.sides |= now.sides
         last = time.perf_counter()
 
         def publish(sides: Mapping[Contestant, Side]) -> Callable[[Pairing, Games], None]:
@@ -262,7 +312,6 @@ def evaluate_pending(
                     (sides[one], sides[two]),
                     games,
                 )
-                check_games([result], definition, workers=1)
                 seconds, last = time.perf_counter() - last, time.perf_counter()
                 store.record_result(
                     fixtures[pairing],
@@ -287,6 +336,7 @@ def evaluate_pending(
                     others = _Side.load(
                         store, config, completed, device, definition.rules.perspective
                     )
+                    checker.sides |= others.sides
             effort = play_pairs(
                 waves[completed],
                 {**now.actors, **others.actors},
@@ -427,6 +477,26 @@ def write_missing_reports(
     """Write the reports of all finished rounds that are missing or damaged."""
     written = []
     index = _Index.of(store, evaluation.definition.name)
+    for completed, place, source in _damaged(store, config, evaluation, index):
+        files = report_files(store, config, evaluation, completed, index)
+        _write_report(store.directory, place, files, source)
+        written.append(place)
+    return written
+
+
+def damaged_reports(
+    store: RunStore, config: PopulationConfig, evaluation: RunEvaluation
+) -> list[str]:
+    """Return the names of the reports that ``write_missing_reports`` would write."""
+    index = _Index.of(store, evaluation.definition.name)
+    return [place.name for _, place, _ in _damaged(store, config, evaluation, index)]
+
+
+def _damaged(
+    store: RunStore, config: PopulationConfig, evaluation: RunEvaluation, index: _Index
+) -> Iterator[tuple[int, Path, str]]:
+    """Yield finished rounds whose report is not what was written, with the hash of its source."""
+    known = store.with_content()
     waiting = {one.snapshot for one in store.head.control.pending}
     for completed, commit in boundaries(store).items():
         plan = plan_of(evaluation, config, completed)
@@ -434,11 +504,10 @@ def write_missing_reports(
             continue
         place = store.directory / REPORTS / report_name(store, evaluation, completed)
         source = _source_digest(index, evaluation, completed)
-        if not _is_intact(place, source):
-            files = report_files(store, config, evaluation, completed, index)
-            _write_report(store.directory, place, files, source)
-            written.append(place)
-    return written
+        own = index.by_round[completed]
+        names = report_names(pairing for pairing, fixture in own.items() if fixture in known)
+        if not _is_intact(place, source, names):
+            yield completed, place, source
 
 
 def _source_digest(index: _Index, evaluation: RunEvaluation, completed: int) -> str:
@@ -452,13 +521,25 @@ def _source_digest(index: _Index, evaluation: RunEvaluation, completed: int) -> 
     return hashlib.sha256(dumps([REPORT_VERSION, rows])).hexdigest()
 
 
-def _is_intact(place: Path, source: str) -> bool:
+def _is_intact(place: Path, source: str, names: set[str]) -> bool:
+    """Compare every file with its hash. The results say which files there are, not the manifest.
+
+    Other files do not matter: some programs leave their own in each directory that they show.
+    """
     try:
         found = loads(read_file(place / MANIFEST, 1 << 22), MANIFEST)
-        return bool(found["source"] == source) and all(
-            (place / name).stat().st_size == size for name, size in found["files"].items()
+        return (
+            type(found) is dict
+            and found.keys() == {"source", "files"}
+            and found["source"] == source
+            and type(found["files"]) is dict
+            and found["files"].keys() == names
+            and all(
+                hashlib.sha256(read_file(place / name, REPORT_LIMIT)).hexdigest() == expected
+                for name, expected in found["files"].items()
+            )
         )
-    except (OSError, StateError, KeyError, TypeError, AttributeError):
+    except StateError:
         return False
 
 
@@ -468,8 +549,8 @@ def _write_report(directory: Path, place: Path, files: Mapping[str, bytes], sour
     staged = directory / "staging" / f"report-{secrets.token_hex(6)}"
     try:
         write_files(staged, files)
-        sizes = {name: len(data) for name, data in files.items()}
-        write_new(staged / MANIFEST, [dumps({"source": source, "files": sizes})])
+        hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        write_new(staged / MANIFEST, [dumps({"source": source, "files": hashes})])
         if os.path.lexists(place):  # Damaged, or from other results, and it can be made again.
             old = directory / "staging" / f"old-{staged.name}"
             os.rename(place, old)
@@ -517,8 +598,9 @@ def report_files(
         dates = {}
         for pairing in planned:
             found = stored.get(fixtures[pairing]) if pairing in fixtures else None
-            entries[pairing] = None if found is None else PairResult.from_document(found.result)
+            entries[pairing] = None
             if found is not None:
+                entries[pairing] = read_result(found.fixture, found.result, config, evaluation)
                 dates[pairing] = found.created[:10]
         return Round(count, entries, dates)
 
@@ -557,14 +639,16 @@ def report_files(
 
 
 def _costs(results: Sequence[StoredResult]) -> dict[str, Any]:
-    """Add up what is stored next to the results."""
+    """Add up what is stored next to the results. Nobody checks that, so it can be anything."""
     found = [one.telemetry for one in results if type(one.telemetry) is dict]
     environments = Counter(
-        ", ".join(f"{name} {value}" for name, value in one.get("environment", {}).items())
+        ", ".join(f"{name} {value}" for name, value in about.items())
         for one in found
+        if type(about := one.get("environment")) is dict
     )
+    times: list[Any] = [one.get("seconds") for one in found]
     return {
-        "seconds": round(sum(one.get("seconds", 0.0) for one in found), 3),
+        "seconds": round(sum(one for one in times if type(one) in NUMBER), 3),
         "pairs of games by environment": dict(sorted(environments.items())),
     }
 
@@ -577,44 +661,52 @@ def verify_rounds(store: RunStore, config: PopulationConfig, evaluation: RunEval
 
     Results of which a recovered run only knows the hash cannot be checked.
     """
-    definition, exported = evaluation.definition, store.exported()
-    needed = {one for one in definition.cadence.kept(store.head.completed)}
-    require_exports(store.directory, exported, sorted(needed))
-    pending, results = store.head.control.pending, store.results()
-    count = 0
-    for completed, commit in boundaries(store).items():
-        plan = plan_of(evaluation, config, completed)
-        if commit.event.kind == "generation":
-            if commit.export is None and definition.cadence.is_exported(completed):
-                raise StateError(f"the agents of C = {completed} were not exported")
-            current = commit.export.id if commit.export else ""
-            expected = round_document(evaluation, config, completed, current, exported)
-            if store.event(commit).get(ROUND) != expected:
-                raise StateError(f"C = {completed} was published with other games than it needs")
-        fixtures = fixtures_of(plan, definition.name, commit.snapshot.id)
-        own = [one for one in pending if one.snapshot == commit.snapshot.id]
-        if commit.event.kind == "recovery" and not own and not fixtures.keys() & results.keys():
-            continue  # The source was a fork that began here, or its results are not known.
-        _require_plan(fixtures, own, results, has_gap=_has_gap(store, completed))
-        found = []
-        for fixture, stored in store.stored_results(fixtures).items():
-            result = PairResult.from_document(stored.result)
-            for side in result.sides:
-                reference = _known(exported, side.completed)
-                if (side.export, side.export_sha256) != (reference.id, reference.sha256):
-                    raise StateError(f"{fixture.fixture} was played by agents of another export")
-            names = (result.definition, result.snapshot, result.configuration, result.pairing)
-            if names != (
-                definition.name,
-                commit.snapshot.id,
-                config.identity(),
-                fixtures[fixture],
-            ):
-                raise StateError(f"the result of {fixture.fixture} is about something else")
-            found.append(result)
-        check_games(found, definition)
-        count += len(found)
-    return count
+    needed = evaluation.definition.cadence.kept(store.head.completed)
+    require_exports(store.directory, store.exported(), needed)
+    checker = ResultChecker(store, config, evaluation)
+    return sum(_check_round(checker, commit) for commit in boundaries(store).values())
+
+
+def require_round(checker: ResultChecker) -> None:
+    """Raise ``StateError`` if the games of the present boundary cannot be trusted.
+
+    Results are checked before they are published. This finds those that came in another way, so
+    that nobody trains on from there.
+    """
+    completed = checker.store.head.completed
+    commit = boundaries(checker.store).get(completed)
+    if commit is None:
+        return
+    try:
+        _check_round(checker, commit)
+    except StateError as error:
+        raise StateError(
+            f"the evaluation of C = {completed} cannot be used: {error}. Recover to a boundary "
+            "before it"
+        ) from None
+
+
+def _check_round(checker: ResultChecker, commit: Commit) -> int:
+    """Compare a round with its plan, and check all of its results. Returns their number."""
+    store, config, evaluation = checker.store, checker.config, checker.evaluation
+    definition, completed = evaluation.definition, commit.completed
+    plan = plan_of(evaluation, config, completed)
+    if commit.event.kind == "generation":
+        if commit.export is None and definition.cadence.is_exported(completed):
+            raise StateError(f"the agents of C = {completed} were not exported")
+        current = commit.export.id if commit.export else ""
+        expected = round_document(evaluation, config, completed, current, store.exported())
+        if store.event(commit).get(ROUND) != expected:
+            raise StateError(f"C = {completed} was published with other games than it needs")
+    fixtures, results = fixtures_of(plan, definition.name, commit.snapshot.id), store.results()
+    own = [one for one in store.head.control.pending if one.snapshot == commit.snapshot.id]
+    if commit.event.kind == "recovery" and not own and not fixtures.keys() & results.keys():
+        return 0  # The source was a fork that began here, or its results are not known.
+    _require_plan(fixtures, own, results, has_gap=_has_gap(store, completed))
+    found = store.stored_results(fixtures)
+    for fixture, stored in found.items():
+        checker.check(fixture, stored.result)
+    return len(found)
 
 
 # Space

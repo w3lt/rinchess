@@ -207,6 +207,8 @@ schedule is enabled, and exports alone never create work.
   together with it.
 - A definition and a fixture can be any printable text of up to 200 characters. Names that only look
   alike when they are joined, such as `a/b` with `c` and `a` with `b/c`, are different work.
+- In an evaluated run, `record_result` only takes results that are right, see
+  [EVALUATION.md](EVALUATION.md#what-is-checked). In all others, a result can be anything.
 - `record_result` publishes one result with the remaining work, and perhaps a decision to stop, as
   one commit about the same snapshot. What it took can be stored next to it as `telemetry`, which does not
   belong to the result. The same result again changes nothing. Another one for the same

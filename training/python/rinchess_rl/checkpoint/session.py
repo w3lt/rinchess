@@ -18,12 +18,14 @@ from rinchess_rl.checkpoint.evaluations import (
     ROUND,
     LimitError,
     Progress,
+    ResultChecker,
     evaluate_pending,
     evaluation_bytes,
     fixtures_of,
     plan_of,
     require_exports,
     require_possible,
+    require_round,
     round_document,
 )
 from rinchess_rl.checkpoint.exports import draft_export
@@ -181,6 +183,8 @@ class ManagedRun:
                 raise StateError("a run with an evaluation has its own schedule")
             require_possible(self.evaluation, population.config, device.type)
             schedule = self._evaluation_work
+            self._checker = ResultChecker(store, population.config, self.evaluation)
+            store.admit = self._admit
         self._environment = environment
         self._schedule = schedule
         self._first_environment = environment()
@@ -270,6 +274,8 @@ class ManagedRun:
             if run.evaluation is not None:
                 needed = run.evaluation.definition.cadence.kept(run.completed)
                 require_exports(store.directory, store.exported(), needed)
+                with undisturbed(capture_random(device), device):
+                    require_round(run._checker)
             run._randomness = snapshot.randomness
             restore_random(snapshot.randomness, device)  # Nothing may come after this.
         except BaseException:
@@ -422,9 +428,7 @@ class ManagedRun:
         assert self._randomness is not None
         with undisturbed(self._randomness, self._device):
             return evaluate_pending(
-                self.store,
-                self.config,
-                self.evaluation,
+                self._checker,
                 self._device,
                 workers=self._workers,
                 may_begin=may_begin,
@@ -434,8 +438,16 @@ class ManagedRun:
     def record_result(
         self, fixture: Fixture, content: Any, *, stop: str | None = None
     ) -> Published | None:
-        """Publish a result, see ``RunStore.record_result``."""
+        """Publish a result, see ``RunStore.record_result``.
+
+        A run with an evaluation only takes the document of a ``PairResult`` that is right.
+        """
         return self.store.record_result(fixture, content, stop=stop)
+
+    def _admit(self, fixture: Fixture, content: Any) -> None:
+        # Reading exports makes networks, which takes random numbers.
+        with undisturbed(capture_random(self._device), self._device):
+            self._checker.check(fixture, content)
 
     # Space
 

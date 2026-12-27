@@ -24,6 +24,7 @@ from rinchess_rl.checkpoint.bundle import (
 from rinchess_rl.checkpoint.control import Control, ControlError
 from rinchess_rl.checkpoint.evaluations import (
     carried_results,
+    damaged_reports,
     needed_exports,
     reports_in,
     require_exports,
@@ -495,6 +496,8 @@ class Verified:
     """Retained games of the current snapshot, all of which were played again."""
     evaluated: int = 0
     """Pairs of games of the evaluation, all of which were played again too."""
+    reports_to_make: tuple[str, ...] = ()
+    """Reports of finished rounds that are missing or damaged. ``evaluate`` writes them again."""
 
 
 def verify(directory: Path) -> Verified:
@@ -529,6 +532,7 @@ def verify(directory: Path) -> Verified:
             tuple(one.id for one in exports),
             len(games),
             0 if evaluation is None else verify_rounds(store, config, evaluation),
+            () if evaluation is None else tuple(damaged_reports(store, config, evaluation)),
         )
 
 

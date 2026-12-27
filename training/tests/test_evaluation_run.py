@@ -605,7 +605,7 @@ def test_a_run_that_forgets_its_schedule_is_noticed(copy: Any) -> None:
 
 
 def test_a_result_of_other_weights_is_noticed(copy: Any) -> None:
-    """``verify`` compares every result with the export that its boundary names."""
+    """``verify`` compares every result with the export, also if nobody checked it before."""
     with resumed(copy("due")) as run:
         name = "C4/league/alpha1+alpha2/greedy/0"
         (fixture,) = [one for one in run.control.pending if one.fixture == name]
@@ -619,6 +619,9 @@ def test_a_result_of_other_weights_is_noticed(copy: Any) -> None:
         pairing = Pairing.from_name(fixture.fixture)
         one, two = (replace(side, completed=4) for side in wrong.sides)
         moved = replace(wrong, pairing=pairing, snapshot=fixture.snapshot, sides=(one, two))
+        with pytest.raises(StateError, match="another export"):
+            run.record_result(fixture, moved.to_document())
+        run.store.admit = lambda *_: None
         run.record_result(fixture, moved.to_document())
         run.evaluate()
         place = run.store.directory

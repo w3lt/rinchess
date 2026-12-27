@@ -8,7 +8,7 @@ import csv
 import io
 import json
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from statistics import median
 from typing import Any
@@ -135,6 +135,12 @@ def _all_games(source: ReportSource) -> list[_Game]:
 def _place(source: ReportSource) -> str:
     what = "" if source.is_official else " (exhibition)"
     return f"{source.run} at G{source.round.completed}{what}"
+
+
+def report_names(pairings: Iterable[Pairing]) -> set[str]:
+    """Return the names of all files of a report, if these pairs of the round have results."""
+    matchups = {f"pgn/{_matchup_name(one)}.pgn" for one in pairings}
+    return {"report.json", "report.md", "games.csv", "index.md", *matchups}
 
 
 def _matchup_name(pairing: Pairing) -> str:

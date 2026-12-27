@@ -123,7 +123,7 @@ positions are refused.
 1. The pairs of a boundary are published in one step with the snapshot, the exports, and the report of its
    generation. The event names their number, a hash of the plan, and the exports of all contestants.
 2. Pending pairs are played before the next generation, also with `--generations 0`.
-3. Each finished pair is played again by the rules and then published as one commit. A pair of which only one
+3. Each finished pair is checked and then published as one commit, see [below](#what-is-checked). A pair of which only one
    game was finished is played again after an interruption, and a published pair never.
 4. The league comes first, and then one set of earlier selves after the other. So there are never more than two
    sets of eight networks on the device.
@@ -132,6 +132,23 @@ positions are refused.
 **Training does not notice any of this.** The global random numbers are put back, also after an error. In the
 strict profile on the CPU, a run with an evaluation, even with one that is interrupted and uses all global
 generators, equals one without in every bit of its networks, optimizers, memories, and counters.
+
+### What is checked
+
+`record_result` of `ManagedRun` and of its store both refuse a result unless all of this is right, and then
+nothing changes and the pair stays pending:
+
+- its form, and that it is about this pair, boundary, definition, and configuration,
+- that both contestants are the exported ones, with the same export, weights, variant, and updates,
+- that there is one game for each color, and that both have legal moves and the end that the rules say,
+- that the numbers about the drawn plies are possible.
+
+A store that was opened without `ManagedRun` takes no results of an evaluated run. `resume` checks the results of
+the present boundary once more, so nobody trains on from a wrong one. If it finds one, `recover` can go back to
+an earlier boundary.
+
+Nobody can check whether the networks would really have chosen these moves. That would need the same games on the
+same device in the same batches. Runs without an evaluation can still store anything as a result.
 
 ### Stopping
 
@@ -177,8 +194,13 @@ Each finished round has a directory `reports/C00000100-<definition>-<branch>/`:
 | `games.csv` | one line for each game, with its moves in UCI notation |
 | `index.md`, `pgn/*.pgn` | all games of each matchup, to watch in any chess program |
 
-They can be removed at any time. The next `resume` makes them again with the same content, and this does it in
-another place without changing the run or playing anything:
+They can be removed at any time. The next `resume` makes missing and damaged ones again with the same content. To
+notice damage, it compares the SHA-256 of each file with `manifest.json`, and the results say which files
+there have to be. `verify` names such reports and changes nothing. That finds accidents, but nobody who changes
+a file and its hash. **Do not keep own files in these directories**: they do not matter for the check, but are lost
+when a report is made again.
+
+This makes a report in another place without changing the run or playing anything:
 
 ```sh
 uv run --locked python examples/evaluation_run.py report results/runs/pilot8-1 \
@@ -270,6 +292,10 @@ All 600 games of C = 100 by the rules of the pilot, with players that compute no
 | playing all games again before they are published | 0.1 |
 | events and commits of 300 pairs, synchronized with the drive | 9.8 |
 | report with PGN | 0.2 |
+
+The complete check takes 0.44 ms for each pair. Comparing the hashes of the 64 files of the report takes 3 ms, and
+all sizes took 0.5 ms. `resume` checks the present round again: 0.13 s for 300 pairs, and 0.4 s for each of up to
+five sets of exports.
 
 They left 1.2 MiB of events, 6.5 MiB of commits, and 2.3 MiB of reports with 1.2 MiB of PGN.
 

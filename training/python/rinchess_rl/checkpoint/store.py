@@ -153,6 +153,8 @@ class RunStore:
         self._is_writer = is_writer
         self._step = step
         """Called with a name after each step of a publication. Tests fail or end here."""
+        self.admit: Callable[[Fixture, Any], object] | None = None
+        """Raises ``StateError`` for a result that is wrong. Only an evaluated run needs it."""
         self._problem: str | None = None
         self._results = self._known_results()
         self._carried_content: dict[str, list[Any]] | None = None
@@ -300,6 +302,11 @@ class RunStore:
                 raise StateError(f"the result of {fixture} has another hash than its commit")
             found[fixture] = one
         return found
+
+    def with_content(self) -> set[Fixture]:
+        """Return the results whose content this directory has, and not only the hash."""
+        found = {Fixture.from_record(row["fixture"]) for row in self._carried()["results"]}
+        return found | {one.event.fixture for one in self._history if one.event.fixture is not None}
 
     def _carried(self) -> dict[str, list[Any]]:
         """Return what a recovery or a fork took from its source, besides the state."""
@@ -512,6 +519,9 @@ class RunStore:
         Returns ``None`` if exactly this result is already there, with the same decision.
         Another one for the same fixture is a ``ConflictError``: what was published first counts,
         whoever tries again.
+
+        In a run with an evaluation, ``admit`` checks the content before anything is published, and
+        without it there are no results. In all others, the content can be anything.
         """
         self.require_writer()
         # The decision is a part of it: a retry with another one must not be ignored.
@@ -526,6 +536,10 @@ class RunStore:
         control = control.without(fixture)
         if stop is not None:
             control = _stopped(control, stop)
+        if "evaluation" in self.identity:
+            if self.admit is None:
+                raise StateError("an evaluated run only takes results through ManagedRun")
+            self.admit(fixture, content)
         event = {"fixture": fixture.to_record(), "result": content, "stop": stop}
         if telemetry is not None:
             event["telemetry"] = telemetry
