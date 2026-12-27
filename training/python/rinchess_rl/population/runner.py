@@ -92,6 +92,8 @@ class Boundary:
     """Insertions of all agents in generations that paid for updates."""
     mateless: int = 0
     """Completed generations since the last one with a mate."""
+    first_mate: str | None = None
+    """The shortest mate of the first generation with any, by the name of its game."""
     report: GenerationReport | None = None
 
 
@@ -275,6 +277,9 @@ class Population:
         if is_eligible and first is None:
             first = generation
         mateless = 0 if play["shortest_mate"] else before.mateless + 1
+        first_mate = before.first_mate
+        if first_mate is None and play["shortest_mate"]:
+            first_mate = play["shortest_mate"]["game"]
         is_warning = mateless >= self._config.mateless_limit
         seconds = time.perf_counter() - begin
         budget = self._config.budget
@@ -320,6 +325,7 @@ class Population:
             },
             "probes": probes,
             "generations_without_mate": mateless,
+            "first_mate_of_the_run": first_mate,
             "warnings": [f"no mate in {mateless} generations in a row"] if is_warning else [],
             "seconds": {**clock.seconds, "all": seconds},
             "plies_per_second_of_collection": play["plies"]
@@ -336,6 +342,7 @@ class Population:
             first_eligible=first,
             eligible_insertions=before.eligible_insertions + insertions * is_eligible,
             mateless=mateless,
+            first_mate=first_mate,
             report=report,
         )
 

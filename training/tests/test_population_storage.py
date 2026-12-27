@@ -170,6 +170,8 @@ def another_type(state: dict[str, Any]) -> None:
         (put("sampler", value=9), "sampler is 9"),
         (put("variant", "name", value="other"), "unknown or changed variant"),
         (put("variant", "version", value=2), "unknown or changed variant"),
+        (put("variant", value="relational"), "unknown or changed variant"),
+        (put("variant", value=None), "unknown or changed variant"),
         (put("variant", "gated_sum", value="scaled"), "unknown or changed variant"),
         (put("variant", value=PILOT_VARIANTS["alpha"].to_dict()), "not the variant 'free'"),
         (put("variant", "schedule", "knots", value=[[0, 1.0, 1.0]]), "unknown or changed variant"),
@@ -237,9 +239,9 @@ def test_probes_describe_both_mechanisms_for_equal_weights() -> None:
 
 def test_copies_of_a_state_are_complete_and_independent() -> None:
     network = exported("alpha").agent.network
+    network.register_buffer("counts", torch.arange(6).view(2, 3))  # Another type than the others.
     expected, found = network.state_dict(), state_on_cpu(network)
     assert list(found) == list(expected)
-    assert len({tensor.dtype for tensor in expected.values()}) > 1  # One buffer has integers.
     for name, tensor in expected.items():
         assert found[name].dtype == tensor.dtype
         assert torch.equal(found[name], tensor)

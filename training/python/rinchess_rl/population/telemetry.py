@@ -74,6 +74,7 @@ def describe_play(collection: Collection, episodes: Sequence[Episode]) -> dict[s
     terminated = sum(episode.end.terminated for episode in episodes)
     return {
         "games": len(episodes),
+        "games_of_pairs": dict(sorted(Counter("+".join(one.id.pair) for one in episodes).items())),
         "plies": sum(episode.plies for episode in episodes),
         "length": quantiles([episode.plies for episode in episodes]),
         "endings": dict(sorted(endings.items())),

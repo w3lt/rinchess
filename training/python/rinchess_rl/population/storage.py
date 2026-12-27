@@ -86,9 +86,10 @@ def import_state(state: Mapping[str, Any]) -> ExportedAgent:
         raise ValueError(f"unknown or missing fields: {sorted(_FIELDS ^ set(state))}")
     if state["sampler"] != SAMPLER_VERSION:
         raise ValueError(f"the sampler is {state['sampler']!r}, not {SAMPLER_VERSION}")
-    variant = VARIANTS.get(state["variant"].get("name"))
-    if variant is None or variant.to_dict() != state["variant"]:
+    variants = [one for one in VARIANTS.values() if one.to_dict() == state["variant"]]
+    if not variants:
         raise ValueError(f"unknown or changed variant: {state['variant']}")
+    (variant,) = variants
     name, generation, updates = (state[key] for key in ("agent", "generation", "updates"))
     if not isinstance(name, str) or not name:
         raise ValueError(f"the agent needs a name, not {name!r}")

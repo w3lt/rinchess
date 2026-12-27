@@ -5,12 +5,14 @@ import json
 from fractions import Fraction
 from typing import Any
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
 
 from mutants import mutant  # noqa: E402
-from population_cases import smoke  # noqa: E402
+from population_cases import GREEDY, smoke  # noqa: E402
+from rinchess_rl import Observation  # noqa: E402
 from rinchess_rl.learning import LearnerConfig  # noqa: E402
 from rinchess_rl.model import preset  # noqa: E402
 from rinchess_rl.population import (  # noqa: E402
@@ -78,6 +80,7 @@ def test_three_generations_of_the_specification(monkeypatch: pytest.MonkeyPatch)
         assert found["label"] == "smoke"
         assert found["budget"]["cumulative_insertions"] == dict.fromkeys(AGENTS, 24 * (index + 1))
         assert found["games"]["plies"] == 48
+        assert list(found["games"]["games_of_pairs"].values()) == [2] * 6
         assert found["games"]["endings"] == {"max-plies": 12}
         assert found["games"]["decisive_share_of_terminated"] is None
         assert found["games"]["shortest_mate"] is None
@@ -94,6 +97,47 @@ def test_three_generations_of_the_specification(monkeypatch: pytest.MonkeyPatch)
     probes = last["probes"]["architecture"]
     assert set(probes) == set(AGENTS)
     assert last["probes"]["greedy"]["positions"] == 8
+
+
+class FoolsMate:
+    """Plays 1. f3 e5 2. g4 Qh4 mate. Black sees the reflected moves."""
+
+    MOVES = (((14, 30), (13, 21)), ((12, 28), (3, 39)))
+    """From the least to the most wanted move of White and of Black."""
+
+    def values(self, observation: Observation) -> Any:
+        """Prefer these moves to all others."""
+        q = np.zeros(observation.legal_mask.shape)
+        for side, moves in enumerate(self.MOVES):
+            for value, (origin, goal) in enumerate(moves, start=1):
+                is_move = (observation.from_square == origin) & (observation.to_square == goal)
+                q[is_move & (observation.context[:, [0]] == side)] = value
+        return q
+
+
+def test_mates_are_reported_and_end_the_count_without_any(monkeypatch: pytest.MonkeyPatch) -> None:
+    population = smoke(warmup=10**6, mateless_limit=1)
+    assert population.run_generation().to_dict()["first_mate_of_the_run"] is None
+    with monkeypatch.context() as patch:
+
+        def mated(games: Any, actors: Any, explorations: Any, *args: Any, **kwargs: Any) -> Any:
+            actors = {name: FoolsMate() for name in actors}
+            return collect(games, actors, dict.fromkeys(actors, GREEDY), *args, **kwargs)
+
+        patch.setattr(runner, "collect", mated)
+        found = population.run_generation().to_dict()
+    assert found["games"]["endings"] == {"checkmate": 12}
+    assert found["games"]["decisive_share_of_terminated"] == 1
+    assert found["games"]["positive_rewards"] == 12
+    assert found["games"]["truncated"] == 0
+    assert (found["generations_without_mate"], found["warnings"]) == (0, [])
+    mate = found["games"]["shortest_mate"]
+    assert mate["plies"] == 4
+    assert found["first_mate_of_the_run"] == mate["game"]
+    last = population.run_generation().to_dict()
+    assert last["games"]["shortest_mate"] is None
+    assert last["first_mate_of_the_run"] == mate["game"]
+    assert last["warnings"] == ["no mate in 1 generations in a row"]
 
 
 def test_a_run_can_be_repeated_under_another_name() -> None:
