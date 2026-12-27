@@ -33,9 +33,9 @@ from the approach and not from the rules implementation.
 - **Phase IV-B, the networks**, is complete: a relational transformer that estimates the
   value of every legal action, a baseline, and the variants for planned comparisons.
 - **Phase IV-C, learning from games**, has begun: one learner with exact targets and
-  checks, a replay memory for each agent with generated starting positions, and a fixed
-  population of four agents that play each other and learn from it. So far it only ran
-  in short tests.
+  checks, a replay memory for each agent with generated starting positions, and a
+  population of eight agents, two of each of four kinds, that play each other and learn
+  from it. So far it only ran in short tests.
 
 The networks are not trained. There is also no parallel search, opening book, or endgame
 tablebase.
@@ -79,7 +79,7 @@ document per crate, and four for the Python package:
 - [training/ARCHITECTURE.md](training/ARCHITECTURE.md), with the networks,
   [training/LEARNING.md](training/LEARNING.md), with the learner,
 - [training/REPLAY.md](training/REPLAY.md), with starts and replay memories, and
-  [training/POPULATION.md](training/POPULATION.md), with the four agents and their generations,
+  [training/POPULATION.md](training/POPULATION.md), with the agents and their generations,
 - [training/CHECKPOINTS.md](training/CHECKPOINTS.md), with checkpoints, recoveries, and forks.
 
 ## Playing against RinChess
