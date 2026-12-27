@@ -167,3 +167,22 @@ def test_a_killed_evaluation_counts_once(
         assert len(store.results()) == 2
     # The evaluation has changed nothing in the training.
     assert_same_run(tmp_path / "a", runs / "four")
+
+
+def test_a_killed_schedule_leaves_no_trace(runs: Path, tmp_path: Path) -> None:
+    """Global random numbers of an evaluation do not matter, wherever the process ends."""
+    shutil.copytree(runs / "two", tmp_path / "a")
+    task = {"action": "resume", "directory": str(tmp_path / "a"), "is_greedy": True}
+    assert child(task | {"generations": 1, "kill": "schedule"}) == -signal.SIGKILL
+    found = inspect(tmp_path / "a")
+    assert (found["completed"], found["control"]["pending"]) == (2, [])
+    assert child(task | {"generations": 1}) == 0
+    assert child(task | {"generations": 1}) == 0
+    assert_same_run(tmp_path / "a", runs / "four")
+
+
+def test_an_evaluation_in_one_process_leaves_no_trace(runs: Path, tmp_path: Path) -> None:
+    shutil.copytree(runs / "two", tmp_path / "a")
+    task = {"action": "resume", "directory": str(tmp_path / "a"), "is_greedy": True}
+    assert child(task | {"generations": 2}) == 0
+    assert_same_run(tmp_path / "a", runs / "four")

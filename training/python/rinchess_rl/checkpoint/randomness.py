@@ -9,9 +9,14 @@
 A run does not use the global ones today. They are kept so that an operation that needs them later,
 for example dropout, goes on as if nothing had happened. There are no private generators of NumPy
 or PyTorch in a run.
+
+Others in the same process may use them, above all an evaluation. So each generation begins with
+the numbers of the published boundary, as it would in a new process.
 """
 
 import random
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -159,3 +164,12 @@ def restore_random(state: RandomState, device: torch.device) -> None:
         if isinstance(error, StateError) or not isinstance(error, Exception):
             raise
         raise StateError(f"the random numbers are damaged: {error}") from None
+
+
+@contextmanager
+def undisturbed(state: RandomState, device: torch.device) -> Iterator[None]:
+    """Put all generators into a state after the work of somebody else, also if that fails."""
+    try:
+        yield
+    finally:
+        restore_random(state, device)

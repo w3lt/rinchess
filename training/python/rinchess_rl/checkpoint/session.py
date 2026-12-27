@@ -16,7 +16,13 @@ from rinchess_rl.checkpoint.control import Control, Fixture
 from rinchess_rl.checkpoint.environment import compare_environments, describe_environment
 from rinchess_rl.checkpoint.exports import draft_export
 from rinchess_rl.checkpoint.files import FileInfo
-from rinchess_rl.checkpoint.randomness import UnsupportedError, capture_random, restore_random
+from rinchess_rl.checkpoint.randomness import (
+    RandomState,
+    UnsupportedError,
+    capture_random,
+    restore_random,
+    undisturbed,
+)
 from rinchess_rl.checkpoint.records import Commit, Reference
 from rinchess_rl.checkpoint.retention import RECOVERY, is_historical, is_milestone
 from rinchess_rl.checkpoint.snapshot import (
@@ -36,7 +42,10 @@ RUN_FORMAT = "rinchess-run"
 RUN_VERSION = 1
 
 type Schedule = Callable[[int, str], Iterable[Fixture]]
-"""Returns the work that a new boundary needs, from its completed count and its snapshot."""
+"""Returns the work that a new boundary needs, from its completed count and its snapshot.
+
+It may use global random numbers, because the run puts them back.
+"""
 
 
 def new_branch() -> str:
@@ -124,6 +133,8 @@ class ManagedRun:
         self._environment = environment
         self._schedule = schedule
         self._first_environment = environment()
+        self._randomness: RandomState | None = None
+        """The global random numbers of the published boundary, with which the next one begins."""
 
     @classmethod
     def create(
@@ -194,6 +205,7 @@ class ManagedRun:
             )
             warnings = store.tidy()
             run = cls(store, population, device, environment, schedule, (*notes, *warnings))
+            run._randomness = snapshot.randomness
             restore_random(snapshot.randomness, device)  # Nothing may come after this.
         except BaseException:
             store.close()
@@ -232,12 +244,16 @@ class ManagedRun:
     def run_generation(self) -> Completed:
         """Play and learn once, and return after that is durable.
 
+        Begins with the global random numbers of the last boundary, whatever happened since, as
+        a new process would. So an evaluation in between has no influence on the training.
         Raises ``ControlError`` while work is pending or after a decision to stop.
         """
         self.store.require_writer()
         self.control.require_ready()
         if self.boundary.completed != self.completed:
             raise StateError("the population in memory is not the published one")
+        assert self._randomness is not None
+        restore_random(self._randomness, self._device)
         try:
             report = self._population.run_generation()
             name = f"{self.store.branch}/generation/{report.generation}"
@@ -261,7 +277,8 @@ class ManagedRun:
         parent = self.store.head if self.store.history else None
         draft = checked_draft(new_id("s", completed), snapshot, parent)
         if self._schedule is not None and completed:
-            work = tuple(self._schedule(completed, draft.id))
+            with undisturbed(snapshot.randomness, self._device):
+                work = tuple(self._schedule(completed, draft.id))
             if any(one.snapshot != draft.id for one in work):
                 raise StateError("scheduled work must be about the new snapshot")
             control = control.scheduled(work)
@@ -276,7 +293,7 @@ class ManagedRun:
                 state.ancestry,
                 receipt.get("overrides", {}),
             )
-        return self.store.publish(
+        published = self.store.publish(
             kind=kind,
             event_id=event_id or f"{self.store.branch}/{kind}",
             content=content,
@@ -285,6 +302,8 @@ class ManagedRun:
             snapshot=draft,
             export=export,
         )
+        self._randomness = snapshot.randomness
+        return published
 
     def record_result(
         self, fixture: Fixture, content: Any, *, stop: str | None = None

@@ -5,7 +5,7 @@ import json
 import random
 import shutil
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +14,13 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from checkpoint_child import SMALL, fake_schedule  # noqa: E402
+from checkpoint_child import (  # noqa: E402
+    SMALL,
+    fake_schedule,
+    greedy_schedule,
+    seed_everything,
+    use_random_numbers,
+)
 from mutants import mutant  # noqa: E402
 from population_cases import EVERYTHING, different, smoke, without_times  # noqa: E402
 from rinchess_rl.checkpoint import (  # noqa: E402
@@ -41,6 +47,7 @@ from rinchess_rl.population import (  # noqa: E402
     PopulationConfig,
     PopulationInvalidError,
     load_exported,
+    runner,
 )
 from rinchess_rl.strict import dumps  # noqa: E402
 
@@ -168,6 +175,118 @@ def test_a_run_waits_for_its_evaluation(tmp_path: Path) -> None:
             run.run_generation()
         run.store.clear_stop("a test")
         assert run.run_generation().report.generation == 3
+
+
+def test_work_with_similar_names_lets_the_run_go_on(tmp_path: Path) -> None:
+    def schedule(completed: int, snapshot: str) -> list[Fixture]:
+        if completed != 1:
+            return []
+        return [Fixture(snapshot, "a/b", "c"), Fixture(snapshot, "a", "b/c")]
+
+    options: dict[str, Any] = OPTIONS | {"schedule": schedule}
+    with ManagedRun.create(tmp_path / "a", configuration(), **options) as run:
+        run.run_generation()
+        one, two = run.control.pending
+        assert run.record_result(one, {"score": 1}) is not None
+    with ManagedRun.resume(tmp_path / "a", **options) as run:
+        assert run.record_result(one, {"score": 1}) is None
+        assert run.record_result(two, {"score": 2}) is not None
+        assert run.run_generation().published.commit.completed == 2
+    assert verify(tmp_path / "a").commits == 5
+
+
+# Work of others must not reach the random numbers of a run
+
+
+def use_numbers_while_learning(patch: pytest.MonkeyPatch) -> None:
+    """Let a learner depend on the global generators, as dropout would. Today none does."""
+    learn = runner.Population._learn
+
+    def noisy(self: Any, name: str, *more: Any) -> Any:
+        found = learn(self, name, *more)
+        weight = next(self._learners[name].online.parameters())
+        numbers = (random.random(), np.random.rand())  # noqa: NPY002
+        weight.data += 1e-3 * (sum(numbers) + torch.rand(weight.shape))
+        return found
+
+    patch.setattr(runner.Population, "_learn", noisy)
+
+
+def play_greedily(
+    place: Path, *, is_greedy: bool, is_split: bool, count: int = 4
+) -> tuple[list[snapshot.Snapshot], list[Any]]:
+    """Return the snapshot of each generation, and the next random numbers after each."""
+    options: dict[str, Any] = OPTIONS | {"schedule": greedy_schedule if is_greedy else None}
+    seed_everything()
+    run = ManagedRun.create(place, configuration(), **options)
+    snapshots, following = [], []
+    for _ in range(count):
+        run.run_generation()
+        snapshots.append(published(run))
+        if is_split:  # A new process begins with other numbers.
+            run.close()
+            use_random_numbers(5)
+            run = ManagedRun.resume(place, **options)
+        before = capture_random(CPU)
+        following.append((random.random(), np.random.rand(), torch.rand(3).tolist()))  # noqa: NPY002
+        assert before.differences(snapshots[-1].randomness) == []
+        for fixture in run.control.pending:
+            if is_greedy:
+                use_random_numbers()
+            run.record_result(fixture, {"score": 1})
+    run.close()
+    return snapshots, following
+
+
+def published(run: ManagedRun) -> snapshot.Snapshot:
+    head = run.store.head.snapshot
+    return snapshot.read_snapshot(run.store.snapshot(head), head)
+
+
+def test_an_evaluation_cannot_use_the_random_numbers_of_the_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_numbers_while_learning(monkeypatch)
+    usual, numbers = play_greedily(tmp_path / "a", is_greedy=False, is_split=False)
+    assert usual[0].randomness.differences(usual[-1].randomness)  # The training does use them.
+    for is_split in (False, True):
+        place = tmp_path / f"greedy-{is_split}"
+        found, following = play_greedily(place, is_greedy=True, is_split=is_split)
+        assert following == numbers
+        for one, two in zip(found, usual, strict=True):
+            assert different(one.state, two.state) == []
+            assert one.randomness.differences(two.randomness) == []
+
+
+@pytest.mark.parametrize("error", [ValueError, KeyboardInterrupt, SystemExit])
+def test_a_schedule_that_fails_leaves_the_random_numbers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[BaseException]
+) -> None:
+    use_numbers_while_learning(monkeypatch)
+    usual, _ = play_greedily(tmp_path / "a", is_greedy=False, is_split=False, count=2)
+
+    def failing(completed: int, snapshot: str) -> Iterator[Fixture]:
+        if completed == 2:
+            use_random_numbers()
+            yield Fixture(snapshot, "fake/1", "0")
+            use_random_numbers()
+            raise error("no")
+
+    seed_everything()
+    with ManagedRun.create(tmp_path / "b", configuration(), schedule=failing, **OPTIONS) as run:
+        run.run_generation()
+        with pytest.raises(error):
+            run.run_generation()
+        # They are those at the end of the generation that got lost, and not those of the schedule.
+        assert capture_random(CPU).differences(usual[1].randomness) == []
+        assert (run.completed, run.control.pending) == (1, ())
+        with pytest.raises(StateError, match="not the published one"):
+            run.run_generation()
+    with ManagedRun.resume(tmp_path / "b", **OPTIONS) as run:
+        run.run_generation()
+        found = published(run)
+    assert different(found.state, usual[1].state) == []
+    assert found.randomness.differences(usual[1].randomness) == []
 
 
 def test_work_must_be_about_the_new_snapshot(tmp_path: Path) -> None:
