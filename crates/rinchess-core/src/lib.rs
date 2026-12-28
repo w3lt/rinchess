@@ -70,6 +70,7 @@ mod chess_move;
 mod error;
 mod game;
 mod move_list;
+mod notation;
 pub mod perft;
 mod piece;
 mod position;
@@ -84,6 +85,7 @@ pub use error::{
 };
 pub use game::{DrawClaim, Game, Outcome, Termination};
 pub use move_list::MoveList;
+pub use notation::san;
 pub use piece::{Color, Piece, PieceType, PromotionPiece};
 pub use position::{Position, RepetitionKey, Undo};
 pub use square::{File, Rank, Square};

@@ -7,14 +7,16 @@ This is no test of the suite, because it needs the earlier source. From ``traini
     uv run --locked python tests/legacy_compat.py /tmp/rinchess-old/training
 
 The copied extension is right only as long as no Rust source differs between the revisions, which
-is checked. All processes use the strict profile on the CPU.
+is checked. If one does, build or copy the extension of the old revision instead and add
+``--own-extension``. All processes use the strict profile on the CPU.
 
 1. The old source creates runs of four agents and completes two generations.
 2. The old source completes the third one in a copy, which is the control.
 3. This source resumes the original, completes the third one, and must equal the control in every
    file of the snapshot apart from times, revisions, and names of files.
 4. The old source resumes what this source wrote, and both complete a fourth one.
-5. The old source must refuse a run of eight instances because of its version.
+5. The old source must refuse what it does not know because of its version: a run of eight
+   instances, or, if it knows those, a run with an evaluation. Then 1 to 4 are also done with eight.
 """
 
 import argparse
@@ -43,9 +45,13 @@ action, place, count, kind = sys.argv[1:]
 import random, numpy, torch
 random.seed(1); numpy.random.seed(2); torch.manual_seed(3)
 if action == "create":
-    if kind == "eight":
+    more = {}
+    if kind in ("eight", "evaluated"):
         from rinchess_rl.population import smoke8_config
         config = smoke8_config()
+        if kind == "evaluated":
+            from rinchess_rl.evaluation import RunEvaluation, smoke_evaluation
+            more["evaluation"] = RunEvaluation(smoke_evaluation())
     elif kind == "smoke":
         config = smoke_config()
     else:
@@ -57,7 +63,9 @@ if action == "create":
             ),
             starts=StartConfig(), warmup=600, replay_ratio=Fraction(1, 70),
         )
-    run = ManagedRun.create(Path(place), config, workers=1, is_strict=True, reserve=0)
+    run = ManagedRun.create(
+        Path(place), config, workers=1, is_strict=True, reserve=0, **more
+    )
 else:
     run = ManagedRun.resume(Path(place), workers=1, reserve=0)
 with run:
@@ -97,6 +105,8 @@ def content(place: Path) -> dict[str, Any]:
             report = json.loads(document["boundary"]["report"]["document"])
             for name in ("seconds", "plies_per_second_of_collection", "memory"):
                 del report[name]
+            for agent in report["agents"].values():
+                agent.pop("seconds", None)  # Only a tournament has them.
             document["boundary"]["report"]["document"] = report
             found[path.name] = document
         elif not path.name.startswith("manifest"):
@@ -144,23 +154,33 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("old", type=Path, help="the directory training/ of the earlier revision")
-    old = parser.parse_args().old.resolve()
+    parser.add_argument("--own-extension", action="store_true", help="the old one has its own")
+    options = parser.parse_args()
+    old = options.old.resolve()
     revision = ["git", "-C", str(old), "rev-parse", "HEAD"]
     name = subprocess.run(revision, capture_output=True, text=True, check=True).stdout.strip()
     command = ["git", "-C", str(HERE.parent), "diff", "--quiet", name, "--", "crates", "Cargo.lock"]
-    if subprocess.run(command, check=False).returncode:
+    if not options.own_extension and subprocess.run(command, check=False).returncode:
         raise SystemExit("the Rust sources differ, so the old revision needs its own extension")
     print(f"the earlier revision is {name}")
     with tempfile.TemporaryDirectory(prefix="rinchess-compat-") as directory:
         place = Path(directory)
-        with ThreadPoolExecutor(2) as pool:
-            list(pool.map(lambda kind: check(old, place / kind, kind), ("smoke", "quotas")))
-        require(work(HERE, "create", place / "eight", 0, "eight"))
-        code, text = work(old, "resume", place / "eight", 0)
+        knows_eight = (
+            "smoke8_config" in (old / "python/rinchess_rl/population/config.py").read_text()
+        )
+        kinds = ["smoke", "quotas", *(["eight"] if knows_eight else [])]
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(lambda kind: check(old, place / kind, kind), kinds))
+        unknown = "evaluated" if knows_eight else "eight"
+        expected = (
+            "['evaluation']" if knows_eight else "version is 2, and this version only reads 1"
+        )
+        require(work(HERE, "create", place / "unknown", 0, unknown))
+        code, text = work(old, "resume", place / "unknown", 0)
         message = text.strip().splitlines()[-1]
-        if not code or "version is 2, and this version only reads 1" not in message:
-            raise SystemExit(f"WRONG: the old revision did not refuse eight instances: {text}")
-        print(f"the old revision refuses eight instances: {message}")
+        if not code or "StateError" not in message or expected not in message:
+            raise SystemExit(f"WRONG: the old revision did not refuse it: {text}")
+        print(f"the old revision refuses a run that is {unknown}: {message}")
 
 
 if __name__ == "__main__":

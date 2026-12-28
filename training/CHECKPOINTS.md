@@ -4,8 +4,8 @@ This document defines what survives the end of a process, how it is written, and
 with it. [POPULATION.md](POPULATION.md) defines the training that is stored here, which does not
 change by being stored.
 
-This is phase IV-C.4, with the eight instances of IV-C.4.1. There are no evaluation matches: only the place where they will be recorded
-exists. **No run was trained for longer than a test.**
+This is phase IV-C.4, with the eight instances of IV-C.4.1 and the evaluations of IV-C.5, which
+[EVALUATION.md](EVALUATION.md) defines. **No run was trained for longer than a test.**
 
 | Module | Responsibility |
 |---|---|
@@ -16,6 +16,7 @@ exists. **No run was trained for longer than a test.**
 | `store` | locks, publication, and looking at damaged runs |
 | `session` | the only writer of a run, with its population |
 | `branches` | recoveries, forks, and complete checks |
+| `evaluations`, `exhibitions` | the games of evaluated runs and their reports, and games to watch |
 
 ```python
 from pathlib import Path
@@ -79,6 +80,9 @@ uv run --locked python examples/checkpoint_run.py fork results/runs/first result
 `--config pilot8` creates a run of eight instances and `--config pilot` one of four agents. All other
 commands read from the directory which one it is.
 
+With `--evaluate`, `create` makes a run that also plays the games of [EVALUATION.md](EVALUATION.md) and is
+complete after `--limit` generations. Only a new run can have that.
+
 `--generations` counts **additional** completed generations. With 0, the run is only opened. The
 time of `--minutes` includes writing. It is only looked at between two generations, so a generation
 that takes longer than the last one can exceed it. Ctrl-C is safe at any moment. At the end, the
@@ -97,6 +101,7 @@ snapshots/<id>/       a complete state: a manifest and 22 files, or 14 for four 
 exports/<id>/         all agents for inference, and set.json. Kept forever
 staging/              what is not finished
 generations.jsonl     a copy of all reports for people
+reports/<round>/      tables and games of an evaluated run for people. Can be made again
 ```
 
 A name contains C and random digits of the system, so a new attempt never meets an old file.
@@ -115,7 +120,9 @@ forgery by somebody who knows all of this.
 eight instances, whose configuration has a `tournament`. Runs of four agents are written exactly as
 before, so earlier programs can go on from them and this one from theirs. An earlier program refuses a run
 of eight with `version is 2, and this version only reads 1`. The file of a single exported agent is
-the same for both.
+the same for both. Of a run with an evaluation, only `run.json` is different: it has version 3 and the
+`evaluation`, so earlier programs refuse it instead of going on without its games. Runs without one are
+written exactly as before.
 
 ### Publication
 
@@ -126,7 +133,7 @@ the same for both.
    comes last. The snapshot is decoded and compared with the memory in every bit.
 4. The directory gets its name, and then the event and the commit get theirs.
 5. **`HEAD` is replaced atomically, and its directory is synchronized. Only this publishes.**
-6. Afterwards, `generations.jsonl` is brought up to date and old snapshots are removed. A failure
+6. Afterwards, `generations.jsonl` is brought up to date, except after a result, and old snapshots are removed. A failure
    here is a warning, because both can be done again.
 
 If something fails before step 5, the old boundary is valid. The session ends then, because its
@@ -148,7 +155,7 @@ what happens without power. Network filesystems are not supported.
 | snapshots | every C, also 0 | the latest three, with the current one |
 | snapshots of milestones | C = 100, 200, … | forever |
 | pinned snapshots, and those with pending work | | as long as that |
-| exports | C = 10, 20, … | forever |
+| exports | C = 10, 20, …; in an evaluated run C = 0 and all multiples of 10 and of 25 | forever |
 | commits and events | each step | forever |
 
 At C = 103, the snapshots 100 to 103 and the exports 10 to 100 exist. Several commits about one
@@ -160,7 +167,8 @@ they can be deleted by hand.
 `examples/checkpoint_run.py` estimates the space for all generations before the first one. This is
 what they need at most, if all games are as long as the rules allow and nobody pins a snapshot: 216
 MiB for five generations of the pilot, 652 MiB for 100, and 8.3 GiB for 1,000. [Usual
-games](#disk-for-a-long-run) need about half to three quarters of that.
+games](#disk-for-a-long-run) need about half to three quarters of that. For evaluated runs, it contains their
+exports, results, and reports, and `--generations 0` still needs the space of the pending games.
 
 ### Random numbers
 
@@ -192,14 +200,18 @@ a note, so whoever changes the training between two generations must know what t
 
 ## Pending work and stops
 
-This is the interface for phase IV-C.5. No schedule is enabled, and exports alone never create work.
+[Evaluated runs](EVALUATION.md) use this, and find their own schedule in `run.json`. In all others, no
+schedule is enabled, and exports alone never create work.
 
 - A schedule can name fixtures for a new boundary, but never for the initial one. They are committed
   together with it.
 - A definition and a fixture can be any printable text of up to 200 characters. Names that only look
   alike when they are joined, such as `a/b` with `c` and `a` with `b/c`, are different work.
+- In an evaluated run, `record_result` only takes results that are right, see
+  [EVALUATION.md](EVALUATION.md#what-is-checked). In all others, a result can be anything.
 - `record_result` publishes one result with the remaining work, and perhaps a decision to stop, as
-  one commit about the same snapshot. The same result again changes nothing. Another one for the same
+  one commit about the same snapshot. What it took can be stored next to it as `telemetry`, which does not
+  belong to the result. The same result again changes nothing. Another one for the same
   fixture is a `ConflictError`. After a crash, the work can be done again, and only one result counts.
 - `run_generation` raises `ControlError` while something is pending or after a stop.
   `store.clear_stop` needs a reason, and both stay in the history.
@@ -216,6 +228,9 @@ the program lists what `recover` could use:
 A recovery copies the snapshot byte by byte and keeps pending work, a stop, and known results. The
 source stays as it is, also its earlier reports and exports, which are not copied: keep it. If older
 commits are damaged, `history_gap` in the receipt says from where on results are unknown.
+
+Of an evaluated run, the exports that later games need and the latest results are copied too, see
+[EVALUATION.md](EVALUATION.md#exports-recoveries-and-forks). The same is true for the exports of a fork.
 
 ## Forks
 
@@ -237,6 +252,7 @@ need its parent afterwards.
 - For eight instances it is `delta1=free` or `alpha2=exploratory`. Siblings keep their schedules, and the
   family, the pairs, and the quotas do not change. A child of a parent with an odd C goes on with the
   quotas of an odd generation.
+- `--limit N` gives a child of an evaluated run another number of generations. Its protocol cannot change.
 - Everything else is refused: other networks, rules, agents, capacities, budgets, and seeds. So four
   agents never become eight, or the other way round. Expansion needs a new run.
 - With epsilon = 1, all choices are uniform, so another temperature changes nothing yet.
@@ -373,7 +389,7 @@ generation. That is a little more than the 312 kB which one with short games lef
 
 This is a little more than twice as much as for four agents: twice as many memories, and 560 games in
 a generation instead of 240, so fewer rows of a memory share a game. `checkpoint_run.py` estimates 437 MiB for five generations of `pilot8` at most, 1.4 GiB for 100, and
-18.5 GiB for 1,000.
+18.5 GiB for 1,000. With an evaluation, these are 437 MiB, 1.5 GiB, and 19.8 GiB.
 
 ## Limits
 
@@ -381,4 +397,4 @@ a generation instead of 240, so fewer rows of a memory share a game. `checkpoint
 - One process writes a run, on a local filesystem of macOS or Linux.
 - A snapshot is complete, so each one contains all networks and memories again.
 - Writing happens between two generations, and training waits for it.
-- Recovered runs and forks have no earlier exports of their own.
+- Recovered runs and forks without an evaluation have no earlier exports of their own.

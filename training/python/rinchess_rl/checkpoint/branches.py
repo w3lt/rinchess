@@ -6,24 +6,44 @@ source as it is, and what they write does not depend on it any more.
 """
 
 import copy
+import hashlib
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from rinchess_rl.checkpoint.bundle import MANIFEST, Draft, check_bundle, read_bundle, read_manifest
+from rinchess_rl.checkpoint.bundle import (
+    MANIFEST,
+    MANIFEST_LIMIT,
+    Draft,
+    check_bundle,
+    read_bundle,
+    read_manifest,
+)
 from rinchess_rl.checkpoint.control import Control, ControlError
+from rinchess_rl.checkpoint.evaluations import (
+    carried_results,
+    damaged_reports,
+    needed_exports,
+    reports_in,
+    require_exports,
+    verify_rounds,
+)
 from rinchess_rl.checkpoint.exports import draft_export
+from rinchess_rl.checkpoint.files import read_file
 from rinchess_rl.checkpoint.records import Commit, Reference
 from rinchess_rl.checkpoint.retention import is_historical
 from rinchess_rl.checkpoint.session import (
     check_identity,
     checked_draft,
+    evaluated_content,
+    evaluation_of,
     identity_document,
 )
 from rinchess_rl.checkpoint.snapshot import Snapshot, read_snapshot
 from rinchess_rl.checkpoint.store import (
+    CARRIED,
     Candidate,
     Published,
     RunStore,
@@ -35,6 +55,7 @@ from rinchess_rl.checkpoint.store import (
     reader_lock,
     survey,
 )
+from rinchess_rl.evaluation.definition import RunEvaluation
 from rinchess_rl.population.config import PopulationConfig
 from rinchess_rl.population.runner import Population
 from rinchess_rl.population.state import Ancestor
@@ -110,6 +131,21 @@ def recover(source: Path, target: Path, selector: str, reason: str, **options: A
         if config.run != commit.run or snapshot.state.boundary.completed != commit.completed:
             raise StateError(f"{commit.id} contradicts {commit.snapshot.id}")
         results, gap = _results_until(source, commit)
+        evaluation = _evaluation_until(source, commit)
+        content = evaluated_content(evaluation)
+        carried: list[Draft] = []
+        found_by_manifest: dict[int, Reference] = {}
+        if evaluation is not None:
+            known = _view_until(source, commit)
+            runs = {config.run, *(one.run for one in snapshot.state.ancestry)}
+            exported = known.exported()
+            if gap is not None:
+                needed = needed_exports(evaluation, commit.completed)
+                found_by_manifest = _exports_by_manifest(source, set(needed) - set(exported), runs)
+                exported |= found_by_manifest
+            carried, exports = _copied_exports(known, exported, evaluation, commit.completed, runs)
+            found_results = carried_results(known, evaluation, commit.completed)
+            content[CARRIED] = {"exports": exports, "results": found_results}
         receipt: dict[str, Any] = {
             "reason": reason,
             "run": commit.run,
@@ -122,6 +158,10 @@ def recover(source: Path, target: Path, selector: str, reason: str, **options: A
             "dropped_pins": sorted(commit.control.pins.keys() - {commit.snapshot.id}),
             "overrides": _overrides_of(source),
         }
+        if found_by_manifest:
+            receipt["exports_by_manifest"] = {
+                str(count): one.to_record() for count, one in sorted(found_by_manifest.items())
+            }
         control = replace(
             commit.control,
             pins={n: text for n, text in commit.control.pins.items() if n == commit.snapshot.id},
@@ -135,9 +175,9 @@ def recover(source: Path, target: Path, selector: str, reason: str, **options: A
             check_bundle(directory, reference)
 
         draft = Draft(commit.snapshot.id, head, {name: [files[name]] for name in order}, check)
-    identity = identity_document(config, "recovery", receipt=receipt)
+    identity = identity_document(config, "recovery", receipt=receipt, evaluation=evaluation)
     export = None
-    if is_historical(commit.completed):
+    if evaluation is None and is_historical(commit.completed):
         export = draft_export(
             new_id("e", commit.completed),
             population,
@@ -147,14 +187,15 @@ def recover(source: Path, target: Path, selector: str, reason: str, **options: A
             receipt["overrides"],
         )
     with RunStore.create(target, identity, **options) as store:
-        return store.publish(
+        return store._publish(
             kind="recovery",
             event_id=f"{store.branch}/recovery",
-            content={"receipt": receipt, "results": results},
+            content={"receipt": receipt, "results": results, **content},
             control=control,
             completed=commit.completed,
             snapshot=draft,
             export=export,
+            carried=carried,
         )
 
 
@@ -181,6 +222,113 @@ def _results_until(source: Path, last: Commit) -> tuple[list[dict[str, Any]], st
             break
     rows = [{"fixture": one.to_record(), "sha256": found[one]} for one in sorted(found)]
     return rows, gap
+
+
+def _view_until(source: Path, last: Commit) -> RunStore:
+    """Return the readable history that ends with a commit, to look at. It holds no lock."""
+    history = [last]
+    while history[-1].parent is not None:
+        try:
+            history.append(read_commit(source, history[-1].parent))
+        except StateError:
+            break  # The receipt names the gap.
+    if len(history) > 1 and history[-1].event.kind in ("recovery", "fork"):
+        try:
+            read_event(source, history[-1])
+        except StateError:
+            history.pop()  # What it carried is unknown too.
+    return RunStore(source, {}, "", history[::-1], [], is_writer=False)
+
+
+def _evaluation_until(source: Path, last: Commit) -> RunEvaluation | None:
+    """Return the evaluation of a run, whose ``run.json`` may be damaged.
+
+    Raises ``StateError`` if there was one and nothing says what it was: a run must never go on
+    without its evaluation just because a file was lost.
+    """
+    try:
+        identity, digest = read_identity(source)
+        check_identity(identity)
+        if digest == last.identity:
+            return evaluation_of(identity)
+    except StateError:
+        pass
+    view = _view_until(source, last)
+    first = view.history[0]
+    if first.parent is None:
+        try:
+            content = view.event(first)
+        except StateError:
+            pass
+        else:
+            return evaluation_of(content)
+    work = [one.event.fixture for one in view.history] + [*last.control.pending]
+    has_traces = any(one is not None and one.definition.startswith("evaluation-") for one in work)
+    has_traces |= any(one.export and not is_historical(one.completed) for one in view.history)
+    if has_traces or any((source / "exports").glob("e00000000-*")):
+        raise StateError(
+            "the run has an evaluation, but run.json and the first event are both damaged, so "
+            "nobody knows which one"
+        )
+    return None
+
+
+def _copied_exports(
+    store: RunStore,
+    exported: Mapping[int, Reference],
+    evaluation: RunEvaluation,
+    completed: int,
+    runs: set[str],
+) -> tuple[list[Draft], list[dict[str, Any]]]:
+    """Return byte for byte copies of the exports that a new directory needs, and their names."""
+    needed = needed_exports(evaluation, completed)
+    require_exports(store.directory, exported, needed)
+    drafts, rows = [], []
+    for count in needed:
+        reference = exported[count]
+        manifest, files = read_bundle(store.export(reference), reference)
+        if manifest.get("completed") != count or manifest.get("run") not in runs:
+            raise StateError(f"{reference.id} is no export of C = {count} of this run or a parent")
+        drafts.append(_copy(reference, manifest, files))
+        rows.append({"completed": count, "export": reference.to_record()})
+    return drafts, rows
+
+
+def _exports_by_manifest(
+    source: Path, needed: Collection[int], runs: set[str]
+) -> dict[int, Reference]:
+    """Return exports that only commits before a gap in the history could name.
+
+    A set says itself which run and boundary it is from, and its manifest has the checksums of all
+    of its files. Whoever recovers finds in the receipt which ones were identified like this.
+    Raises ``StateError`` if two sets could be meant.
+    """
+    found: dict[int, list[Reference]] = {}
+    for place in sorted((source / "exports").iterdir()):
+        try:
+            data = read_file(place / MANIFEST, MANIFEST_LIMIT)
+            reference = Reference(place.name, hashlib.sha256(data).hexdigest())
+            manifest = read_manifest(place, reference)
+        except (OSError, StateError):
+            continue
+        if manifest.get("completed") in needed and manifest.get("run") in runs:
+            found.setdefault(manifest["completed"], []).append(reference)
+    for count, references in found.items():
+        if len(references) > 1:
+            names = [one.id for one in references]
+            raise StateError(f"it is uncertain which of {names} is the export of C = {count}")
+    return {count: one for count, (one,) in found.items()}
+
+
+def _copy(reference: Reference, manifest: Mapping[str, Any], files: Mapping[str, bytes]) -> Draft:
+    def check(directory: Path, found: Reference) -> None:
+        if found != reference:
+            raise StateError(f"the copy of {reference.id} has another checksum")
+        check_bundle(directory, reference)
+
+    head = {name: value for name, value in manifest.items() if name != "files"}
+    order = [row["path"] for row in manifest["files"]]
+    return Draft(reference.id, head, {name: [files[name]] for name in order}, check)
 
 
 def _overrides_of(source: Path) -> dict[str, Any]:
@@ -230,9 +378,14 @@ def fork(
     *,
     selector: str | None = None,
     schedules: Mapping[str, str] | None = None,
+    limit: int | None = None,
     **options: Any,
 ) -> Published:
     """Begin another run with the complete state of a parent, in an empty place.
+
+    The evaluation of the parent goes on with the same definition and the original weights of
+    all earlier selves that it needs. ``limit`` gives the child another number of generations at
+    which it is complete.
 
     ``selector`` names a published snapshot of the parent, or the current one if it is ``None``.
     Nothing is set back: all weights, moments, memories, counters, and random streams stay as
@@ -244,7 +397,14 @@ def fork(
     _require_apart(source, target)
     with RunStore.read(source) as parent:
         config = check_identity(parent.identity)
+        evaluation, inherited = evaluation_of(parent.identity), None
         commit = _settled(parent, selector)
+        if limit is not None:
+            if evaluation is None:
+                raise StateError("only a run with an evaluation has a limit")
+            if type(limit) is not int or limit <= commit.completed:
+                raise StateError(f"the limit must exceed {commit.completed}, not {limit!r}")
+            inherited, evaluation = evaluation.limit, replace(evaluation, limit=limit)
         snapshot, _ = verify_snapshot(parent.snapshot(commit.snapshot), commit.snapshot)
         state = snapshot.state
         if state.config.to_record() != config.to_record():
@@ -264,7 +424,14 @@ def fork(
                 ancestry=ancestry,
             ),
         )
-        receipt = {
+        content = evaluated_content(evaluation)
+        carried: list[Draft] = []
+        if evaluation is not None:
+            carried, exports = _copied_exports(
+                parent, parent.exported(), evaluation, commit.completed, {*used, config.run}
+            )
+            content[CARRIED] = {"exports": exports}
+        receipt: dict[str, Any] = {
             "reason": reason,
             "parent": {
                 "run": config.run,
@@ -282,17 +449,20 @@ def fork(
                 "rule": "the run in the name of a game changed, and nothing else",
             },
         }
+        if inherited is not None:
+            receipt["limit"] = {"from": inherited, "to": limit}
         Population.restored(child.state, "cpu", probes=False)  # Plays all games again.
         draft = checked_draft(new_id("s", commit.completed), child, None)
-    identity = identity_document(changed, "fork", receipt=receipt)
+    identity = identity_document(changed, "fork", receipt=receipt, evaluation=evaluation)
     with RunStore.create(target, identity, **options) as store:
-        return store.publish(
+        return store._publish(
             kind="fork",
             event_id=f"{store.branch}/fork",
-            content={"receipt": copy.deepcopy(receipt)},
+            content={"receipt": copy.deepcopy(receipt), **content},
             control=Control(),
             completed=commit.completed,
             snapshot=draft,
+            carried=carried,
         )
 
 
@@ -324,6 +494,10 @@ class Verified:
     exports: tuple[str, ...]
     games: int
     """Retained games of the current snapshot, all of which were played again."""
+    evaluated: int = 0
+    """Pairs of games of the evaluation, all of which were played again too."""
+    reports_to_make: tuple[str, ...] = ()
+    """Reports of finished rounds that are missing or damaged. ``evaluate`` writes them again."""
 
 
 def verify(directory: Path) -> Verified:
@@ -339,7 +513,7 @@ def verify(directory: Path) -> Verified:
         for name in store.retained():
             check_bundle(store.snapshot(references[name]), references[name])
             checked.append(name)
-        exports = [one.export for one in store.history if one.export is not None]
+        exports = list(store.exported().values())
         for one in exports:
             check_bundle(store.export(one), one)
         for commit in store.history:
@@ -351,8 +525,14 @@ def verify(directory: Path) -> Verified:
         if snapshot.state.boundary.completed != head.completed:
             raise StateError(f"{head.id} contradicts {head.snapshot.id}")
         games = population.capture().memory.games()
+        evaluation = evaluation_of(store.identity)
         return Verified(
-            len(store.history), tuple(checked), tuple(one.id for one in exports), len(games)
+            len(store.history),
+            tuple(checked),
+            tuple(one.id for one in exports),
+            len(games),
+            0 if evaluation is None else verify_rounds(store, config, evaluation),
+            () if evaluation is None else tuple(damaged_reports(store, config, evaluation)),
         )
 
 
@@ -375,7 +555,20 @@ def inspect(directory: Path) -> dict[str, Any]:
                     "kept_as": present.get(commit.snapshot.id, []),
                 }
             )
+        evaluation, extra = evaluation_of(identity), {}
+        if evaluation is not None:
+            pending, is_last = head.control.pending, head.completed >= evaluation.limit
+            state = "stopped" if head.control.stop is not None else "training"
+            state = "complete" if is_last else state
+            extra["evaluation"] = {
+                "definition": evaluation.definition.name,
+                "limit": evaluation.limit,
+                "state": "evaluating" if pending else state,
+                "pending_pairs": len(pending),
+                "reports": reports_in(directory),
+            }
         return {
+            **extra,
             "run": identity["run"],
             "branch": identity["branch"],
             "kind": identity["kind"],
@@ -391,8 +584,7 @@ def inspect(directory: Path) -> dict[str, Any]:
             "snapshots": rows,
             "leftovers": store.leftovers(),
             "exports": [
-                {"export": one.export.id, "completed": one.completed}
-                for one in store.history
-                if one.export is not None
+                {"export": one.id, "completed": completed}
+                for completed, one in store.exported().items()
             ],
         }

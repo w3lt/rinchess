@@ -14,6 +14,7 @@ EXAMPLES = [
         TRAINING / "REPLAY.md",
         TRAINING / "POPULATION.md",
         TRAINING / "CHECKPOINTS.md",
+        TRAINING / "EVALUATION.md",
     )
     for example in re.findall(r"^```python\n(.*?)^```$", path.read_text(), re.MULTILINE | re.DOTALL)
 ]
@@ -28,7 +29,8 @@ def test_example(
     example: str, dataset_directory: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if re.search(
-        r"import torch|rinchess_rl\.(model|learning|replay|population|checkpoint)", example
+        r"import torch|rinchess_rl\.(model|learning|replay|population|checkpoint|evaluation)",
+        example,
     ):
         pytest.importorskip("torch")
     # The examples refer to a dataset with the name from the instructions.

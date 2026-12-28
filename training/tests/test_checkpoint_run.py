@@ -189,6 +189,28 @@ def test_a_run_waits_for_its_evaluation(tmp_path: Path) -> None:
         assert run.run_generation().report.generation == 3
 
 
+def test_a_run_without_an_evaluation_takes_any_result(tmp_path: Path) -> None:
+    """By both interfaces, and also from a store that was opened alone."""
+    options: dict[str, Any] = OPTIONS | {"schedule": fake_schedule}
+    with ManagedRun.create(tmp_path / "a", configuration(), **options) as run:
+        for _ in range(3):
+            run.run_generation()
+        one, two = run.control.pending
+        assert run.record_result(one, [None, {"format": "rinchess-evaluation-pair"}]) is not None
+        shutil.copytree(tmp_path / "a", tmp_path / "b")
+        assert run.store.record_result(two, None, telemetry={"seconds": 1}) is not None
+        assert run.run_generation().report.generation == 3
+    with RunStore.open(tmp_path / "b", reserve=0) as store:
+        assert store.record_result(two, "won", stop="it plays well") is not None
+        store.clear_stop("a test")
+    with ManagedRun.resume(tmp_path / "b", **options) as run:
+        assert run.run_generation().report.generation == 3
+    for place in (tmp_path / "a", tmp_path / "b"):
+        verify(place)
+        with RunStore.read(place) as store:
+            assert store.results().keys() == {one, two}
+
+
 def test_work_with_similar_names_lets_the_run_go_on(tmp_path: Path) -> None:
     def schedule(completed: int, snapshot: str) -> list[Fixture]:
         if completed != 1:

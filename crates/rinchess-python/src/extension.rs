@@ -467,6 +467,40 @@ impl Game {
     }
 }
 
+/// The notation of a move, whether it captures and gives check, and whether any
+/// legal move of its position would have.
+type DescribedMove = (String, bool, bool, bool, bool);
+
+/// Plays moves in UCI notation from the initial position, and describes each of
+/// them. Also returns the FEN of the last position.
+#[pyfunction]
+fn describe_moves(py: Python<'_>, moves: Vec<String>) -> PyResult<(Vec<DescribedMove>, String)> {
+    let gives_check = |position: &Position, mv| {
+        let mut next = position.clone();
+        let _ = next.make_legal_move(mv);
+        next.is_check()
+    };
+    py.detach(|| {
+        let mut game = rinchess_core::Game::new();
+        let mut found = Vec::with_capacity(moves.len());
+        for (ply, text) in moves.iter().enumerate() {
+            let position = game.position().clone();
+            let mv = game
+                .play_uci(text)
+                .map_err(|error| value_error(format!("ply {ply}, {text:?}: {error}")))?;
+            let legal = position.legal_moves();
+            found.push((
+                rinchess_core::san(&position, mv),
+                mv.is_capture(),
+                game.position().is_check(),
+                legal.iter().any(|other| other.is_capture()),
+                legal.iter().any(|&other| gives_check(&position, other)),
+            ));
+        }
+        Ok((found, game.position().to_fen()))
+    })
+}
+
 /// The static features of all ordered pairs of squares.
 #[pyfunction]
 fn geometry(py: Python<'_>) -> PyResult<Bound<'_, PyArray3<i8>>> {
@@ -609,6 +643,9 @@ fn parse_record((moves, actions): &PackedRecord) -> PyResult<Record> {
     })
 }
 
+/// The end of a record, or text about what is wrong.
+type CheckedRecord = (Option<(f32, bool, bool, u8)>, String);
+
 /// Replays records. Returns the reward, whether it was terminated or truncated, and
 /// the reason of each, or text about what is wrong.
 #[pyfunction]
@@ -617,7 +654,7 @@ fn check_records(
     records: Vec<PackedRecord>,
     rules: Rules,
     workers: usize,
-) -> PyResult<Vec<(Option<(f32, bool, bool, u8)>, String)>> {
+) -> PyResult<Vec<CheckedRecord>> {
     let (rules, perspective) = rules.parse()?;
     let records: Vec<Record> = records.iter().map(parse_record).collect::<PyResult<_>>()?;
     let pool = pool(workers)?;
@@ -738,6 +775,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Dataset>()?;
     module.add_class::<Game>()?;
     module.add_class::<Rng>()?;
+    module.add_function(wrap_pyfunction!(describe_moves, module)?)?;
     module.add_function(wrap_pyfunction!(check_records, module)?)?;
     module.add_function(wrap_pyfunction!(record_rows, module)?)?;
     module.add_function(wrap_pyfunction!(playout, module)?)?;

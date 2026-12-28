@@ -10,7 +10,8 @@ families, and is the one to use for new runs. `pilot` has [four agents](#the-fou
 it was, so that its runs can go on. What is said about "every agent" holds for both. Neither can be
 turned into the other: a run of eight begins with new networks.
 
-This is phase IV-C.4.1. There are no evaluation matches and no evolution. How a run survives the end
+This is phase IV-C.4.1. There is no evolution. Matches that are no training are defined in
+[EVALUATION.md](EVALUATION.md), and the training does not depend on them. How a run survives the end
 of its process is defined in [CHECKPOINTS.md](CHECKPOINTS.md). **Nothing here was trained for longer than a test.** Loss, entropy, and the
 other numbers of a report say nothing about playing strength, style, or progress.
 
@@ -378,10 +379,14 @@ where exploration stops changing, are more than 40 generations.
 
 ```sh
 uv run --locked python examples/checkpoint_run.py create results/runs/pilot8-0 --config pilot8 \
-    --device mps --seed 0 --generations 5 --minutes 240
+    --evaluate --device mps --seed 0 --generations 5 --minutes 240
 uv run --locked python examples/checkpoint_run.py resume results/runs/pilot8-0 \
     --device mps --generations 5 --minutes 240
 ```
+
+**Decide about `--evaluate` before the first generation.** It exports the initial agents and plays the games of
+[EVALUATION.md](EVALUATION.md) from C = 10 on, and no run can get it later. The training is the same with and
+without it.
 
 `population_run.py` does the same without checkpoints, with `--export --output DIRECTORY`, and `--config
 pilot` is the experiment with four agents.
@@ -396,8 +401,8 @@ would track.
 
 - Physical Macs and CUDA are untested, see above.
 - There is one roster and one rule for the quotas. Another one needs another version.
-- `population_run.py` writes nothing that can be resumed; `checkpoint_run.py` does. There is no
-  evaluation of strength.
+- `population_run.py` writes nothing that can be resumed; `checkpoint_run.py` does. 
+  Only the latter can have evaluation games, and those compare the agents with each other and nobody else.
 - During warm-up, networks are evaluated although every choice is uniform. That is intended, so
   that the path is always the same, but it takes most of the time of these generations.
 - On `mps`, the first evaluation of each new number of rows takes longer, about 0.2 s here, because
