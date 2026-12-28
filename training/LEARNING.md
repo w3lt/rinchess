@@ -268,6 +268,59 @@ The differences are within the noise. Measured alone, copying the buffers takes 
 and 0.6 ms on `mps`, and setting, removing, and looking for marks 0.1 ms. That is 0.1% to 0.3% of
 an update.
 
+## Ways to compute an update
+
+`benchmarks/update_bench.py` compares ways to compute the same update. Production code is one of
+them, `baseline`, and all others exist only in `benchmarks/`:
+
+| Name | What it does |
+|---|---|
+| `baseline-again` | the learner once more, to see how much equal work differs |
+| `control` | the code for groups with a single group, to see what that code costs |
+| `split-full` | two halves by the number of pieces, with the padding of the whole batch |
+| `split` | the same halves, each with its own padding |
+| `preset` | two groups from a small set of shapes: rows and actions in steps of 8, pieces of 4 |
+| `explicit` | reads of the four global tokens as matrix products instead of the built-in attention |
+
+`split-full` against `control` shows what a second group costs, and `split` against `split-full`
+what less padding saves.
+
+```sh
+uv run --locked python benchmarks/update_bench.py --quick --suite checks --device mps
+uv run --locked python benchmarks/update_bench.py --quick --device mps --json quick.json
+uv run --locked python benchmarks/update_bench.py --full --suite updates --device mps --json base.json
+uv run --locked python benchmarks/update_bench.py --compare base.json new.json
+```
+
+**The checks come first and always run.** Each way computes complete updates of 64 rows, and the
+CPU computes the same ones with 64 bits. Values, targets, gradients, changes of both networks, and
+moments may be twice as far from that as those of `baseline` on the same device, or 1e-6 of the
+largest number if that is more. The older tolerances between devices apply as well, and steps for
+given gradients are compared as in `learner_check.py`. If two actions of a successor are so close
+that rounding exchanges them, the report counts that and says how much the target changes. It is an
+error if they are further apart than wrong values can explain. A way that fails is still measured,
+but marked as rejected and without a verdict.
+
+**What the suites measure**
+
+- `updates`: complete updates, with sorting, padding, slicing, and restoring the order. Each block
+  starts from the same learner after its own warm-up was taken back. Use the times *in a row* for
+  decisions: the device is only synchronized at their end, apart from what the learner itself reads.
+- `rows`, `attention`, `optimizer`: isolated parts, synchronized around each. They do not add up to
+  an update.
+- `shapes`: the first pass over a sequence of batches against later ones. The difference is **not**
+  the time of compilation: it also contains memory that is reserved and caches that are filled. The
+  report shows whether it follows new shapes, and what an empty cache of memory costs again.
+- `memory`: one process for each way. PyTorch cannot say how much memory `mps` used at most.
+
+`--compare` needs two reports about the same batches, the same first learner, network, machine, and
+version of PyTorch. If only the work differs and there is a reason, `--justify` records it.
+
+**Limits.** Only `--full` on a physical machine without other work has verdicts. The games are
+random, so there are more endgames than strong players would reach, and less padding to save with
+them. An update begins with transitions that were already drawn and rebuilt. Rotating the order
+reduces the influence of heat but does not remove it.
+
 ## Limits
 
 - Nothing shows that this learns chess. Results are rare in random games, and one-step targets

@@ -388,6 +388,7 @@ uv run --locked python benchmarks/bench.py --dataset datasets/starts-10k       #
 uv run --locked python benchmarks/model_bench.py --device cpu                  # networks
 uv run --locked python benchmarks/model_bench.py --device mps
 uv run --locked python benchmarks/learner_bench.py --device cpu                # one update
+uv run --locked python benchmarks/update_bench.py --quick                      # ways to compute it
 uv run --locked python benchmarks/replay_bench.py --quick                      # replay
 ```
 

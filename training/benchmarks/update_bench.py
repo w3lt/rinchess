@@ -839,12 +839,128 @@ def report(options: argparse.Namespace) -> dict[str, Any]:
     return found
 
 
+def write(found: Mapping[str, Any], path: Path | None) -> None:
+    """Write a report or a comparison, if there is a path."""
+    if path:
+        path.write_text(json.dumps(found, indent=2, allow_nan=False) + "\n")
+
+
+# Comparing reports
+
+
+class IncomparableError(ValueError):
+    """Two reports are not about the same work on the same machine."""
+
+
+CONDITIONS = (
+    "format",
+    "version",
+    "mode",
+    "network",
+    "host.processor",
+    "host.device",
+    "host.torch",
+    "host.threads",
+    "host.is_release_build",
+)
+"""What must be equal in two reports."""
+SAME_WORK = (
+    "fixture.seed",
+    "fixture.batches",
+    "fixture.rows",
+    "fixture.digest",
+    "fixture.state_digest",
+)
+"""What must be equal too, unless there is a reason that the reader of the result can judge."""
+
+
+def compare(
+    base: Mapping[str, Any], new: Mapping[str, Any], justification: str | None = None
+) -> dict[str, Any]:
+    """Compare the code of the learner in two reports, usually of two revisions.
+
+    Raises ``IncomparableError`` if they differ in anything but the revision and the label.
+    """
+
+    def value(report: Mapping[str, Any], path: str) -> Any:
+        found: Any = report
+        for part in path.split("."):
+            found = found.get(part) if isinstance(found, Mapping) else None
+        return found
+
+    def different(paths: Sequence[str]) -> list[str]:
+        return [path for path in paths if value(base, path) != value(new, path)]
+
+    justified = different(SAME_WORK)
+    if wrong := different(CONDITIONS) + ([] if justification else justified):
+        texts = [f"{path}: {value(base, path)!r} and {value(new, path)!r}" for path in wrong]
+        raise IncomparableError(f"these reports cannot be compared: {'; '.join(texts)}")
+    own = []
+    for report in (base, new):
+        suite = report["suites"]["updates"]
+        if suite["status"] != "measured":
+            raise IncomparableError(f"complete updates are {suite['status']} in a report")
+        own.append(suite["variants"]["baseline"])
+
+    together = [[1e3 / one for one in variant["throughput_per_s"]] for variant in own]
+    alone = [[statistics.median(times) for times in variant["latency_ms"]] for variant in own]
+    before, after = (statistics.median(times) for times in together)
+    noise = max(report["suites"]["updates"]["noise"] for report in (base, new))
+    reasons = sorted({one for report in (base, new) for one in report["suitability"]["reasons"]})
+    # These are no pairs of rounds, so the quartiles of both must not overlap either.
+    quartiles = [statistics.quantiles(times, n=4, method="inclusive") for times in together]
+    verdict: Verdict = "inconclusive"
+    if after / before < 1 - noise and quartiles[1][2] < quartiles[0][0]:
+        verdict = "faster"
+    elif after / before > 1 + noise and quartiles[1][0] > quartiles[0][2]:
+        verdict = "slower"
+    return {
+        "revisions": [value(report, "host.revision") for report in (base, new)],
+        "labels": [report["label"] for report in (base, new)],
+        "ms_in_a_row": [before, after],
+        "saved_ms": before - after,
+        "throughput_ratio": after / before,
+        "latency_ratio": statistics.median(alone[1]) / statistics.median(alone[0]),
+        "noise": noise,
+        "justification": justification if justified else None,
+        "justified": justified,
+        "reasons": reasons,
+        "verdict": None if reasons else verdict,
+    }
+
+
+def show_comparison(found: Mapping[str, Any]) -> None:
+    """Print the result of ``compare``."""
+    before, after = found["ms_in_a_row"]
+    cells = [
+        f"{before:,.1f}",
+        f"{after:,.1f}",
+        f"{found['throughput_ratio']:.3f}",
+        f"{found['latency_ratio']:.3f}",
+        f"{found['noise']:.1%}",
+        found["verdict"] or "none",
+    ]
+    header = ["before, ms", "after, ms", "ratio in a row", "ratio alone", "noise", "verdict"]
+    table("Complete updates by the code of the learner", header, [cells])
+    print(
+        "\nThe noise is that within a report. Compare two reports of the same revision as well: "
+        "a change must be larger than that difference too."
+    )
+    if found["justified"]:
+        print(f"\nOther work ({', '.join(found['justified'])}): {found['justification']}")
+    if found["reasons"]:
+        print(f"\nNot suitable for decisions: {'; '.join(found['reasons'])}.")
+
+
 def main() -> None:
     """Run the program."""
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--quick", action="store_true", help="only see that everything works")
     mode.add_argument("--full", action="store_true", help="enough for decisions")
+    mode.add_argument(
+        "--compare", nargs=2, type=Path, metavar=("BASE", "NEW"), help="compare two reports"
+    )
     mode.add_argument("--child", type=json.loads, help=argparse.SUPPRESS)
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps"])
     parser.add_argument("--network", default="free", choices=NETWORKS)
@@ -853,7 +969,21 @@ def main() -> None:
     )
     parser.add_argument("--label", default="", help="a name for the report")
     parser.add_argument("--json", type=Path, help="also write all numbers to this file")
+    parser.add_argument(
+        "--justify", metavar="REASON", help="why reports about other work can be compared"
+    )
     options = parser.parse_args()
+    if options.justify and not options.compare:
+        parser.error("--justify belongs to --compare")
+    if options.compare:
+        base, new = (json.loads(path.read_text()) for path in options.compare)
+        try:
+            result = compare(base, new, options.justify)
+        except IncomparableError as error:
+            raise SystemExit(str(error)) from None
+        show_comparison(result)
+        write(result, options.json)
+        return
     if options.child:
         child_main(options.child)
         return
@@ -862,8 +992,7 @@ def main() -> None:
         print(f"\nThis report is not suitable for decisions: {'; '.join(reasons)}.")
     for failure in found["failures"]:
         print(f"\nFAILED: {failure}")
-    if options.json:
-        options.json.write_text(json.dumps(found, indent=2, allow_nan=False) + "\n")
+    write(found, options.json)
     if found["failures"]:
         raise SystemExit(1)
 

@@ -449,3 +449,129 @@ def test_wrong_usage(arguments: list[str], monkeypatch: pytest.MonkeyPatch) -> N
     with pytest.raises(SystemExit) as end:
         update_bench.main()
     assert end.value.code == 2
+
+
+# Comparing two reports
+
+
+def a_report(time_ms: float = 200.0, noise: float = 0.01, **changes: Any) -> dict[str, Any]:
+    """Return what a full report about updates of this duration contains."""
+    rounds = [time_ms * factor for factor in (0.999, 1.0, 1.001, 1.0)]
+    found: dict[str, Any] = {
+        "format": "rinchess-update-bench",
+        "version": 1,
+        "mode": "full",
+        "label": "",
+        "network": "free",
+        "host": {
+            "processor": "Apple M5",
+            "device": "mps",
+            "torch": "2.16.0",
+            "threads": 4,
+            "is_release_build": True,
+            "revision": "a",
+        },
+        "suitability": {"is_suitable": True, "reasons": []},
+        "fixture": {"seed": 0, "batches": 300, "rows": 64, "digest": "f", "state_digest": "s"},
+        "suites": {
+            "updates": {
+                "status": "measured",
+                "noise": noise,
+                "variants": {
+                    "baseline": {
+                        "status": "measured",
+                        "latency_ms": [[one, one] for one in rounds],
+                        "throughput_per_s": [1e3 / one for one in rounds],
+                    }
+                },
+            }
+        },
+    }
+    for path, value in changes.items():
+        *parts, last = path.split("__")
+        place = found
+        for part in parts:
+            place = place[part]
+        place[last] = value
+    return found
+
+
+def test_a_known_change_is_found() -> None:
+    found = update_bench.compare(a_report(200), a_report(180, host__revision="b"))
+    assert found["throughput_ratio"] == pytest.approx(0.9)
+    assert found["latency_ratio"] == pytest.approx(0.9)
+    assert found["saved_ms"] == pytest.approx(20)
+    assert found["verdict"] == "faster"
+    assert update_bench.compare(a_report(200), a_report(220))["verdict"] == "slower"
+
+
+def test_a_change_within_the_noise_is_inconclusive() -> None:
+    assert update_bench.compare(a_report(200), a_report(198))["verdict"] == "inconclusive"
+    noisy = a_report(180, noise=0.12)
+    assert update_bench.compare(a_report(200), noisy)["verdict"] == "inconclusive"
+    assert update_bench.compare(noisy, a_report(200))["noise"] == 0.12
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ("mode", "quick"),
+        ("network", "spatial"),
+        ("version", 2),
+        ("host__processor", "Apple M4 Pro (Virtual)"),
+        ("host__device", "cpu"),
+        ("host__torch", "2.17.0"),
+        ("host__threads", 10),
+        ("fixture__digest", "other"),
+        ("fixture__state_digest", "other"),
+    ],
+)
+def test_different_conditions_are_refused(path: str, value: Any) -> None:
+    other = a_report(**{path: value})
+    with pytest.raises(update_bench.IncomparableError, match=path.replace("__", ".")):
+        update_bench.compare(a_report(), other)
+
+
+def test_only_other_work_can_be_justified() -> None:
+    reason = "the optimizer has another option"
+    found = update_bench.compare(
+        a_report(), a_report(fixture__state_digest="other"), justification=reason
+    )
+    assert found["justification"] == reason
+    assert found["justified"] == ["fixture.state_digest"]
+    assert update_bench.compare(a_report(), a_report())["justification"] is None
+    with pytest.raises(update_bench.IncomparableError, match=r"host\.torch"):
+        update_bench.compare(a_report(), a_report(host__torch="2.17.0"), justification=reason)
+
+
+def test_unsuitable_reports_have_no_verdict() -> None:
+    quick = a_report(100, mode="quick", suitability__reasons=["a quick run"])
+    found = update_bench.compare(a_report(200, mode="quick"), quick)
+    assert found["verdict"] is None
+    assert found["reasons"] == ["a quick run"]
+
+
+def test_reports_without_updates_are_refused() -> None:
+    for status in ("rejected", "failed", "not run"):
+        with pytest.raises(update_bench.IncomparableError, match=status):
+            update_bench.compare(a_report(), a_report(suites__updates__status=status))
+
+
+def test_reports_are_compared_from_the_command_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = [tmp_path / name for name in ("a.json", "b.json", "c.json")]
+    reports = a_report(200), a_report(180), a_report(180, network="spatial")
+    for path, one in zip(paths, reports, strict=True):
+        path.write_text(json.dumps(one))
+
+    def compare(*names: Path) -> None:
+        monkeypatch.setattr(sys, "argv", ["update_bench.py", "--compare", *map(str, names)])
+        update_bench.main()
+
+    compare(paths[0], paths[1])
+    printed = capsys.readouterr().out
+    assert "0.900" in printed
+    assert "faster" in printed
+    with pytest.raises(SystemExit, match="network"):
+        compare(paths[0], paths[2])
