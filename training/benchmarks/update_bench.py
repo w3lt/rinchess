@@ -17,7 +17,11 @@ import json
 import math
 import os
 import statistics
+import subprocess
+import sys
+import tempfile
 import time
+import traceback
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -29,14 +33,16 @@ from typing import Any, Literal
 # when it is imported.
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "0"
 
+import numpy as np
 import torch
-from bench import table
-from model_bench import finish, measure, processor
+from bench import resident, table
+from model_bench import failure_of, finish, is_out_of_memory, measure, processor
 from rinchess_rl import _native
 from rinchess_rl.learning import ChessTransitions, Learner, LearnerState
 from rinchess_rl.learning.learner import _Buffers
 from rinchess_rl.model import ModelInputs
 from rinchess_rl.population.manifest import source_versions
+from rinchess_rl.population.telemetry import memory_report
 from torch import Tensor, nn
 from torch.nn import functional
 from update_checks import Check, Error, verify
@@ -46,12 +52,14 @@ from update_fixtures import (
     agent_of,
     digest,
     fresh_learner,
+    load,
     make_batches,
     reset,
+    save,
     start_state,
     state_digest,
 )
-from update_variants import VARIANTS, Variant, explicit_attend, installed, update
+from update_variants import VARIANTS, Variant, explicit_attend, installed, plan, reorder, update
 
 # `update_fixtures` has added the examples to the path.
 from device_check import available_devices  # isort: skip
@@ -433,12 +441,266 @@ def optimizer(context: Context) -> dict[str, Any]:
     return {"note": ISOLATED, "parts": parts}
 
 
+# Measurements in new processes
+
+
+type Shape = tuple[int, int, int]
+"""Rows, pieces, and actions that are computed together."""
+
+SEQUENCED = ("baseline", "split", "preset")
+"""The variants whose shapes differ."""
+PRIMING = 5
+"""Updates before the first pass, with shapes that do not occur in it."""
+
+
+def shapes_of(batch: ChessTransitions, variant: Variant) -> set[Shape]:
+    """Return the shapes in which the positions and the successors of a batch are computed."""
+    groups = plan(batch, variant.kind or "control").groups
+    found = {(one.rows.stop - one.rows.start, one.pieces, one.actions) for one in groups}
+    return found | {
+        (one.following.stop - one.following.start, one.next_pieces, one.next_actions)
+        for one in groups
+        if one.following.stop > one.following.start
+    }
+
+
+def primer_of(batches: Sequence[ChessTransitions], variant: Variant) -> ChessTransitions:
+    """Return a smaller batch whose shapes, computed by the learner, are used by no other one."""
+    used = set().union(*(shapes_of(one, variant) for one in batches))
+    rows = len(batches[0].action)
+    for count in range(max(rows * 11 // 16, 1), 0, -1):
+        found = reorder(batches[0], np.arange(count))
+        if not used & shapes_of(found, VARIANTS["baseline"]):
+            return found
+    raise RuntimeError("every smaller batch has a shape of the sequence")
+
+
+def shapes_child(task: Mapping[str, Any]) -> dict[str, Any]:
+    """Play a sequence of batches four times, the last time without memory in reserve."""
+    device, variant = torch.device(task["device"]), VARIANTS[task["variant"]]
+    batches, state = load(Path(task["path"])), start_state(task["network"])
+    learner = fresh_learner(state, task["network"], device)
+    # Libraries, kernels, and memory are not what the first pass is about.
+    primer = primer_of(batches, variant)
+    for _ in range(PRIMING):
+        update(VARIANTS["baseline"], learner, primer)
+
+    seen: set[Shape] = set()
+    is_new = []
+    for batch in batches:
+        shapes = shapes_of(batch, variant)
+        is_new.append(not shapes <= seen)
+        seen |= shapes
+
+    passes, starts = [], set()
+    has_emptied = device.type == "mps"
+    with installed(variant, learner):
+        for number in range(4):
+            reset(learner, state)
+            starts.add(state_digest(learner.capture()))
+            gc.collect()
+            finish(str(device))
+            if number == 3 and has_emptied:
+                torch.mps.empty_cache()
+            times = []
+            for batch in batches:
+                finish(str(device))
+                begin = now()
+                update(variant, learner, batch)
+                finish(str(device))
+                times.append((now() - begin) * 1e3)
+            passes.append(times)
+    return {
+        "digest": digest(batches),
+        "start_digests": sorted(starts),
+        "shapes": len(seen),
+        "is_new": is_new,
+        "passes_ms": passes,
+        "has_emptied": has_emptied,
+    }
+
+
+def compare_passes(
+    passes: Sequence[Sequence[float]], is_new: Sequence[bool], has_emptied: bool
+) -> dict[str, Any]:
+    """Divide what the first pass costs in addition, in milliseconds for each update.
+
+    A first use of a shape can compile a graph or a kernel, but also reserve memory or fill other
+    caches. Times cannot tell these apart, so nothing here is called compilation.
+    """
+
+    def mean(times: Sequence[float]) -> float | None:
+        return statistics.fmean(times) if times else None
+
+    def minus(one: int, two: int) -> list[float]:
+        return [a - b for a, b in zip(passes[one], passes[two], strict=True)]
+
+    first = minus(0, 1)
+    return {
+        "first_pass_excess_ms": mean(first),
+        "first_pass_excess_total_ms": sum(first),
+        "excess_on_new_shapes_ms": mean([t for t, new in zip(first, is_new, strict=True) if new]),
+        "excess_on_seen_shapes_ms": mean(
+            [t for t, new in zip(first, is_new, strict=True) if not new]
+        ),
+        "new_shape_batches": sum(is_new),
+        "repeat_difference_ms": mean(minus(1, 2)),
+        "allocator_refill_ms": mean(minus(3, 2)) if has_emptied else None,
+        "allocator": "the fourth pass began with an empty cache"
+        if has_emptied
+        else "unsupported: this device has no cache to empty",
+        "compilation": "not measured",
+    }
+
+
+def memory_child(task: Mapping[str, Any]) -> dict[str, Any]:
+    """Make some updates and look at the memory of the process and of the device."""
+    device, variant = torch.device(task["device"]), VARIANTS[task["variant"]]
+    batches, state = load(Path(task["path"])), start_state(task["network"])
+    learner = fresh_learner(state, task["network"], device)
+    before = resident()
+    with installed(variant, learner):
+        for batch in batches:
+            update(variant, learner, batch)
+    finish(str(device))
+    memory = memory_report(device)
+    found: dict[str, Any] = {
+        "process_resident_before_updates": before,
+        "process_peak_resident": memory["process_peak_resident"],
+        "device_peak_allocated": {
+            "status": "unsupported",
+            "reason": f"PyTorch has no counter of the largest allocation on {device.type}",
+        },
+    }
+    for name in ("device_allocated", "device_reserved"):
+        value = memory[name]
+        found[f"{name}_at_end"] = (
+            {"status": "unsupported", "reason": f"{device.type} has no memory of its own"}
+            if value is None
+            else value
+        )
+    return found
+
+
+CHILDREN: dict[str, Callable[[Mapping[str, Any]], dict[str, Any]]] = {
+    "shapes": shapes_child,
+    "memory": memory_child,
+}
+
+
+def child_main(task: Mapping[str, Any]) -> None:
+    """Run a child and print its result, or its error for ``failure_of``."""
+    try:
+        found = CHILDREN[task["kind"]](task)
+    except Exception as error:
+        traceback.print_exc()
+        message = f"{type(error).__name__}: {error}"
+        print(json.dumps({"error": message, "is_out_of_memory": is_out_of_memory(error)}))
+        raise SystemExit(1) from None
+    print(json.dumps(found, allow_nan=False))
+
+
+def run_child(task: Mapping[str, Any]) -> dict[str, Any]:
+    """Measure in a new process. Raises ``RuntimeError`` with the message of its error."""
+    command = [sys.executable, __file__, "--child", json.dumps(task)]
+    done = subprocess.run(command, capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise RuntimeError(failure_of(done).message)
+    found: dict[str, Any] = json.loads(done.stdout.splitlines()[-1])
+    return found
+
+
+def in_children(
+    context: Context, kind: str, names: Sequence[str], batches: Sequence[ChessTransitions]
+) -> tuple[dict[str, Any], list[str]]:
+    """Measure variants one after the other, each in its own process, and collect failures."""
+    variants: dict[str, Any] = {}
+    failures = []
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "batches.npz"
+        save(batches, path)
+        for name in names:
+            task = {
+                "kind": kind,
+                "variant": name,
+                "network": context.network,
+                "device": str(context.device),
+                "path": str(path),
+            }
+            try:
+                found = run_child(task)
+            except RuntimeError as error:
+                message = f"{type(error).__name__}: {error}"
+                variants[name] = {"status": "failed", "reason": message}
+                failures.append(f"{kind} of {name}: {message}")
+                continue
+            problem = rejection(context.checks, name)
+            status = "rejected" if problem else "measured"
+            variants[name] = {"status": status, "reason": problem, **found}
+    return variants, failures
+
+
+def shapes(context: Context) -> dict[str, Any]:
+    """Measure what a first pass over a sequence of batches costs in addition."""
+    batches = context.batches[: context.size.sequence]
+    variants, failures = in_children(context, "shapes", SEQUENCED, batches)
+    cells = []
+    for name, one in variants.items():
+        if one["status"] == "failed":
+            continue
+        if one["digest"] != digest(batches) or one["start_digests"] != [
+            state_digest(context.state)
+        ]:
+            raise RuntimeError(f"{name} did other work than the others")
+        one |= compare_passes(one["passes_ms"], one["is_new"], one.pop("has_emptied"))
+        numbers = (
+            one["first_pass_excess_ms"],
+            one["excess_on_new_shapes_ms"],
+            one["excess_on_seen_shapes_ms"],
+            one["allocator_refill_ms"],
+            one["repeat_difference_ms"],
+        )
+        shown = ("-" if number is None else f"{number:,.1f}" for number in numbers)
+        cells.append([name, str(one["shapes"]), *shown])
+    table(
+        f"First pass over {len(batches)} batches, more than later, in ms for each update",
+        ["variant", "shapes", "first pass", "new shapes", "seen", "memory again", "repeated"],
+        cells,
+    )
+    note = "a first pass can compile, reserve memory, and fill caches; compilation is not measured"
+    return {"note": note, "batches": len(batches), "variants": variants, "failures": failures}
+
+
+def memory(context: Context) -> dict[str, Any]:
+    """Measure memory apart from times, with one process for each variant."""
+    batches = context.batches[: context.size.latency + context.size.throughput]
+    variants, failures = in_children(context, "memory", list(VARIANTS), batches)
+    cells = []
+    for name, one in variants.items():
+        if one["status"] == "failed":
+            continue
+        reserved = one.get("device_reserved_at_end")
+        cells.append(
+            [
+                name,
+                f"{one['process_peak_resident'] / 2**20:,.0f}",
+                f"{reserved / 2**20:,.0f}" if isinstance(reserved, int) else "unsupported",
+            ]
+        )
+    header = ["variant", "peak of the process", "reserved by the device at the end"]
+    table("Memory, in MiB", header, cells)
+    note = "memory of the process and of the device overlap in an unknown way, so do not add them"
+    return {"note": note, "variants": variants, "failures": failures}
+
+
 type Suite = Callable[[Context], dict[str, Any]]
 SUITES: dict[str, Suite] = {
     "updates": updates,
     "rows": rows,
     "attention": attention,
     "optimizer": optimizer,
+    "shapes": shapes,
+    "memory": memory,
 }
 
 
@@ -517,7 +779,7 @@ def report(options: argparse.Namespace) -> dict[str, Any]:
         "mode": mode,
         "label": options.label,
         "network": options.network,
-        "suites": {name: dict(skipped) for name in NAMES},
+        "suites": {name: dict(skipped) for name in SUITES},
         "failures": failures,
     }
     device = torch.device(options.device)
@@ -571,14 +833,10 @@ def report(options: argparse.Namespace) -> dict[str, Any]:
             found["suites"][name] = {"status": "failed", "reason": message}
             failures.append(f"{name}: {message}")
         else:
-            status = {"status": "rejected", "reason": problem} if problem else MEASURED
+            failures += numbers.pop("failures", [])
+            status = {"status": "rejected" if problem else "measured", "reason": problem}
             found["suites"][name] = {**status, **numbers}
     return found
-
-
-MEASURED: dict[str, Any] = {"status": "measured"}
-NAMES = ("updates", "rows", "attention", "optimizer", "shapes", "memory")
-"""All suites, also those that were not asked for."""
 
 
 def main() -> None:
@@ -587,6 +845,7 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--quick", action="store_true", help="only see that everything works")
     mode.add_argument("--full", action="store_true", help="enough for decisions")
+    mode.add_argument("--child", type=json.loads, help=argparse.SUPPRESS)
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps"])
     parser.add_argument("--network", default="free", choices=NETWORKS)
     parser.add_argument(
@@ -595,6 +854,9 @@ def main() -> None:
     parser.add_argument("--label", default="", help="a name for the report")
     parser.add_argument("--json", type=Path, help="also write all numbers to this file")
     options = parser.parse_args()
+    if options.child:
+        child_main(options.child)
+        return
     found = report(options)
     if reasons := found.get("suitability", {}).get("reasons"):
         print(f"\nThis report is not suitable for decisions: {'; '.join(reasons)}.")

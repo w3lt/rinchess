@@ -246,6 +246,101 @@ def test_the_parts_of_a_step_are_a_step(batches: list[ChessTransitions]) -> None
     assert differences(left, right.capture()) == []
 
 
+# First passes and memory
+
+
+def test_the_primer_has_unused_shapes() -> None:
+    batches = update_fixtures.make_batches(20)
+    for name in update_bench.SEQUENCED:
+        variant = update_variants.VARIANTS[name]
+        primer = update_bench.primer_of(batches, variant)
+        used = set().union(*(update_bench.shapes_of(one, variant) for one in batches))
+        assert not used & update_bench.shapes_of(primer, update_variants.VARIANTS["baseline"])
+        assert len(primer.action) < 64
+
+
+def test_shapes_belong_to_groups(batches: list[ChessTransitions]) -> None:
+    batch = batches[0]
+    pieces = (batch.before.pieces > 0).sum(axis=1)
+    whole = update_bench.shapes_of(batch, update_variants.VARIANTS["baseline"])
+    assert (16, int(pieces.max()), int(batch.before.action_count.max())) in whole
+    assert whole == update_bench.shapes_of(batch, update_variants.VARIANTS["control"])
+    split = update_bench.shapes_of(batch, update_variants.VARIANTS["split"])
+    assert {one[0] for one in split} <= {8, 7, 6}
+
+
+def test_the_first_pass_is_divided_by_new_and_seen_shapes() -> None:
+    times = [[30.0, 14.0, 20.0], [10.0, 10.0, 10.0], [10.0, 9.0, 11.0], [16.0, 15.0, 17.0]]
+    found = update_bench.compare_passes(times, [True, False, True], has_emptied=True)
+    assert found["first_pass_excess_ms"] == pytest.approx((20 + 4 + 10) / 3)
+    assert found["excess_on_new_shapes_ms"] == pytest.approx(15)
+    assert found["excess_on_seen_shapes_ms"] == pytest.approx(4)
+    assert found["repeat_difference_ms"] == pytest.approx(0)
+    assert found["allocator_refill_ms"] == pytest.approx(6)
+    assert found["new_shape_batches"] == 2
+    # Nothing here can tell compilation from other work of a first use.
+    assert found["compilation"] == "not measured"
+
+
+def test_what_cannot_be_divided_is_missing() -> None:
+    times = [[3.0, 3.0], [2.0, 2.0], [2.0, 2.0], [2.0, 2.0]]
+    found = update_bench.compare_passes(times, [True, True], has_emptied=False)
+    assert found["excess_on_seen_shapes_ms"] is None
+    assert found["allocator_refill_ms"] is None
+    assert "unsupported" in found["allocator"]
+
+
+def child_task(batches: list[ChessTransitions], path: Path, kind: str) -> dict[str, Any]:
+    update_fixtures.save(batches, path / "batches.npz")
+    return {
+        "kind": kind,
+        "variant": "split",
+        "network": "free",
+        "device": "cpu",
+        "path": str(path / "batches.npz"),
+    }
+
+
+def test_a_child_measures_passes(batches: list[ChessTransitions], tmp_path: Path) -> None:
+    found = update_bench.run_child(child_task(batches[:2], tmp_path, "shapes"))
+    assert [len(one) for one in found["passes_ms"]] == [2, 2, 2, 2]
+    assert found["digest"] == update_fixtures.digest(batches[:2])
+    start = update_fixtures.state_digest(update_fixtures.start_state("free"))
+    assert found["start_digests"] == [start]
+    assert found["is_new"][0] is True
+
+
+def test_memory_says_what_is_unsupported(batches: list[ChessTransitions], tmp_path: Path) -> None:
+    found = update_bench.memory_child(child_task(batches[:2], tmp_path, "memory"))
+    assert found["process_peak_resident"] > 0
+    assert found["device_peak_allocated"]["status"] == "unsupported"
+    assert found["device_reserved_at_end"]["status"] == "unsupported"
+
+
+def test_a_failed_child_is_a_failure(
+    batches: list[ChessTransitions], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task = child_task(batches[:1], tmp_path, "shapes") | {"network": "softmax"}
+    with pytest.raises(RuntimeError, match="no network 'softmax'"):
+        update_bench.run_child(task)
+
+    def broken(task: dict[str, Any]) -> dict[str, Any]:
+        if task["variant"] == "split":
+            raise RuntimeError("MPS backend out of memory")
+        return {"process_peak_resident": 2**20}
+
+    monkeypatch.setattr(update_bench, "run_child", broken)
+    monkeypatch.setattr(
+        update_bench, "verify", lambda variants, *_: {one.name: PASSED for one in variants}
+    )
+    code, found = run(monkeypatch, tmp_path / "a.json", "--quick", "--suite", "memory")
+    assert code == 1
+    variants = found["suites"]["memory"]["variants"]
+    assert variants["split"]["status"] == "failed"
+    assert variants["preset"]["status"] == "measured"
+    assert found["failures"] == ["memory of split: RuntimeError: MPS backend out of memory"]
+
+
 # The program
 
 
@@ -283,9 +378,8 @@ def test_the_program_measures_and_reports(
         assert {"absolute", "normalized", "limit"} <= check["errors"]["gradients"].keys()
         assert check["flips"]["unexplained"] == 0
 
-    assert {name for name, one in found["suites"].items() if one["status"] == "measured"} == set(
-        suites
-    )
+    measured = {name for name, one in found["suites"].items() if one["status"] == "measured"}
+    assert measured == set(suites)
     for name in ("shapes", "memory"):
         assert found["suites"][name] == {"status": "not run", "reason": "not asked for"}
     updates = found["suites"]["updates"]
