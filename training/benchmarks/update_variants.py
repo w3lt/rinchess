@@ -7,8 +7,10 @@ divided by all of its rows, and its gradients are clipped and used once.
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
+from types import MappingProxyType, MethodType
 from typing import Any, Literal, get_args
 
 import numpy as np
@@ -28,7 +30,8 @@ from rinchess_rl.learning import (
 from rinchess_rl.learning.learner import Evaluation, _Buffers
 from rinchess_rl.learning.targets import require_finite
 from rinchess_rl.model import ModelInputs
-from torch import Tensor
+from rinchess_rl.model.layers import Read, join_heads, split_heads
+from torch import Tensor, nn
 from torch.nn import functional
 
 type Kind = Literal["control", "split-full", "split", "preset"]
@@ -303,3 +306,151 @@ def _evaluate(
         clamped=int((following.abs() > 1).sum()),
         state_values=torch.cat(state_values)[back],
     )
+
+
+# Attention to the global tokens
+
+
+def explicit_attend(query: Tensor, key: Tensor, value: Tensor) -> Tensor:
+    """Return what ``scaled_dot_product_attention`` does without a mask, step by step.
+
+    The kernels of ``mps`` for that function compute with blocks of 32 keys and 32 numbers for
+    each head. There are only four global tokens, and heads have at most eight numbers.
+    """
+    scale = 1 / math.sqrt(query.shape[-1])
+    return ((query * scale) @ key.mT).softmax(dim=-1) @ value
+
+
+GLOBAL_READS = (
+    ".edge_update.feedback.attention",
+    ".piece_feedback.attention",
+    ".square_feedback.attention",
+    ".reads.globals",
+)
+"""How the names of the layers end in which many queries read the global tokens."""
+
+
+def _read_explicitly(
+    self: Read,
+    query: Tensor,
+    source: tuple[Tensor, Tensor],
+    mask: Tensor | None,
+    bias: Tensor | None = None,
+) -> Tensor:
+    if mask is not None or bias is not None:
+        raise ValueError("all global tokens exist, and none has a bias")
+    return join_heads(explicit_attend(split_heads(self.query(query), self.heads), *source))
+
+
+@contextmanager
+def explicit_global_reads(*networks: nn.Module) -> Iterator[list[int]]:
+    """Let these networks read global tokens with ``explicit_attend`` until the end.
+
+    Gives the number of layers that were changed in each of them.
+    """
+    changed: list[list[nn.Module]] = [
+        [
+            module
+            for name, module in network.named_modules()
+            if isinstance(module, Read) and name.endswith(GLOBAL_READS)
+        ]
+        for network in networks
+    ]
+    try:
+        for modules in changed:
+            for module in modules:
+                module.read = MethodType(_read_explicitly, module)  # type: ignore[assignment]
+        yield [len(modules) for modules in changed]
+    finally:
+        for modules in changed:
+            for module in modules:
+                vars(module).pop("read", None)
+
+
+# What is measured
+
+
+@dataclass(frozen=True, slots=True)
+class Variant:
+    """One way to compute an update."""
+
+    name: str
+    kind: Kind | None = None
+    """How rows are grouped, or ``None`` for the code of the learner."""
+    is_explicit: bool = False
+
+
+VARIANTS: Mapping[str, Variant] = MappingProxyType(
+    {
+        one.name: one
+        for one in (
+            Variant("baseline"),
+            *(Variant(kind, kind) for kind in KINDS),
+            Variant("explicit", is_explicit=True),
+        )
+    }
+)
+
+
+@contextmanager
+def installed(variant: Variant, learner: Learner[ModelInputs]) -> Iterator[None]:
+    """Prepare the networks of a learner for a variant until the end."""
+    if not variant.is_explicit:
+        yield
+        return
+    with explicit_global_reads(learner.online, learner.target) as counts:
+        if 0 in counts:
+            raise RuntimeError("there is no layer that reads global tokens")
+        yield
+
+
+def gradients(
+    variant: Variant, learner: Learner[ModelInputs], transitions: ChessTransitions
+) -> Evaluation:
+    """Turn drawn transitions into gradients, with everything that this needs."""
+    if variant.kind is None:
+        return learner.compute_gradients(transitions.encode(_agent(learner)))
+    return grouped_gradients(learner, transitions, plan(transitions, variant.kind))
+
+
+def update(
+    variant: Variant, learner: Learner[ModelInputs], transitions: ChessTransitions
+) -> Evaluation:
+    """Make one complete update from drawn transitions."""
+    if variant.kind is None:
+        return learner.update(transitions.encode(_agent(learner)))
+    found = gradients(variant, learner, transitions)
+    try:
+        learner.apply_gradients()
+    except BaseException:
+        learner._reject(learner._pending)
+        raise
+    return found
+
+
+@torch.no_grad()
+def successor_values(
+    variant: Variant, learner: Learner[ModelInputs], transitions: ChessTransitions
+) -> tuple[Tensor, Tensor, Tensor]:
+    """Return what both networks say about all successors, and which actions are legal.
+
+    These are the numbers from which the variant chooses its targets, for checks. They have the
+    order of the games that go on.
+    """
+    chosen = plan(transitions, variant.kind or "control")
+    batch = encode(transitions, chosen, _agent(learner))
+    if batch.next_inputs is None:
+        nothing = batch.reward.new_zeros(0, 1)
+        return nothing, nothing, nothing.bool()
+    width = int(transitions.after.action_count[~transitions.terminated].max())
+    parts = []
+    for group in chosen.groups:
+        if group.following.start == group.following.stop:
+            continue
+        inputs = cut(batch.next_inputs, group.following, group.next_pieces, group.next_actions)
+        found = learner.online(inputs), learner.target(inputs), inputs.legal_mask
+        parts.append([functional.pad(one, (0, width - one.shape[1])) for one in found])
+    live = np.flatnonzero(~transitions.terminated[chosen.order])
+    back = torch.from_numpy(np.argsort(chosen.order[live])).to(batch.reward.device)
+    online, target, legal = (torch.cat(one)[back] for one in zip(*parts, strict=True))
+    return online, target, legal

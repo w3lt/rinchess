@@ -12,16 +12,19 @@ torch = pytest.importorskip("torch")
 import update_checks  # noqa: E402
 import update_fixtures  # noqa: E402
 import update_variants  # noqa: E402
+from learner_check import CHANGE_TOLERANCE, MOMENT_TOLERANCE  # noqa: E402
 from rinchess_rl import VectorChessEnv  # noqa: E402
 from rinchess_rl.learning import (  # noqa: E402
     ChessTransitions,
     Learner,
     NonfiniteError,
     record_step,
+    select_values,
 )
 from rinchess_rl.learning.learner import Evaluation  # noqa: E402
 from rinchess_rl.learning.state import differences  # noqa: E402
 from rinchess_rl.model import ModelInputs  # noqa: E402
+from rinchess_rl.model.layers import Read  # noqa: E402
 from torch import Tensor  # noqa: E402
 
 CPU = torch.device("cpu")
@@ -247,3 +250,253 @@ def test_nothing_is_random(batches: list[ChessTransitions]) -> None:
         )
     assert torch.equal(torch.get_rng_state(), before[0])
     assert str(np.random.get_state()) == before[1]  # noqa: NPY002
+
+
+# Explicit attention
+
+
+@pytest.mark.parametrize(
+    ("queries", "width"), [(1024, 1), (64, 4), (49, 8)], ids=["pairs", "squares", "actions"]
+)
+def test_explicit_attention_is_equal(queries: int, width: int) -> None:
+    generator = torch.Generator().manual_seed(0)
+
+    def tokens(count: int) -> Tensor:
+        found: Tensor = torch.randn(3, 8, count, width, generator=generator, dtype=torch.float64)
+        return found.requires_grad_()
+
+    parts = tokens(queries), tokens(4), tokens(4)
+    results = []
+    for attend in (
+        update_variants.explicit_attend,
+        torch.nn.functional.scaled_dot_product_attention,
+    ):
+        found: Tensor = attend(*parts)
+        results.append([found, *torch.autograd.grad(found.square().sum(), parts)])
+    for one, two in zip(*results, strict=True):
+        assert (one - two).abs().max() < EXACT
+
+
+@pytest.mark.parametrize("network", update_fixtures.NETWORKS)
+def test_ten_reads_are_replaced_and_restored(network: str) -> None:
+    learner = update_fixtures.fresh_learner(update_fixtures.start_state(network), network, CPU)
+    networks = learner.online, learner.target
+
+    def replaced() -> list[int]:
+        return [
+            sum("read" in vars(one) for one in net.modules() if isinstance(one, Read))
+            for net in networks
+        ]
+
+    def fail_inside() -> None:
+        with update_variants.explicit_global_reads(*networks) as counts:
+            assert counts == [10, 10]
+            assert replaced() == [10, 10]
+            raise KeyError
+
+    with pytest.raises(KeyError):
+        fail_inside()
+    assert replaced() == [0, 0]
+
+
+# The gate
+
+
+@pytest.fixture(scope="module")
+def judged(batches: list[ChessTransitions]) -> list[ChessTransitions]:
+    return [finished(batches[0], [3]), batches[1]]
+
+
+@pytest.mark.parametrize("network", update_fixtures.NETWORKS)
+def test_every_variant_passes_on_the_cpu(network: str, judged: list[ChessTransitions]) -> None:
+    state = update_fixtures.start_state(network)
+    found = update_checks.verify(update_variants.VARIANTS.values(), state, network, judged, CPU)
+    assert found.keys() == update_variants.VARIANTS.keys()
+    for name, check in found.items():
+        assert check.is_passed, (name, check.reasons)
+        assert check.unexplained_flips == 0
+        assert set(check.errors) == set(update_checks.KINDS)
+        for compared in check.errors.values():
+            assert 0 <= compared.found.absolute < 1e-3
+            assert compared.found.normalized <= compared.limit
+    # Grouping rounds differently, so the comparison sees something.
+    assert found["split"].errors != found["baseline"].errors
+
+
+def verdict(judged: list[ChessTransitions], name: str = "split") -> update_checks.Check:
+    state = update_fixtures.start_state("free")
+    chosen = [update_variants.VARIANTS[one] for one in ("baseline", name)]
+    return update_checks.verify(chosen, state, "free", judged[:1], CPU)[name]
+
+
+def spoil_gradients(monkeypatch: pytest.MonkeyPatch, change: Callable[[Any], None]) -> None:
+    original = update_variants.grouped_gradients
+
+    def spoiled(learner: Any, *arguments: Any) -> Evaluation:
+        found = original(learner, *arguments)
+        change(learner)
+        return found
+
+    monkeypatch.setattr(update_variants, "grouped_gradients", spoiled)
+
+
+def test_wrong_gradients_are_rejected(
+    judged: list[ChessTransitions], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def scale(learner: Any) -> None:
+        for parameter in learner.online.parameters():
+            parameter.grad.mul_(1 + 1e-4)
+
+    spoil_gradients(monkeypatch, scale)
+    found = verdict(judged)
+    assert not found.is_passed
+    assert any("gradients" in reason for reason in found.reasons)
+    # The optimizer did nothing wrong with these gradients.
+    assert found.step_change <= CHANGE_TOLERANCE
+    assert found.step_moments <= MOMENT_TOLERANCE
+
+
+def test_means_of_groups_are_rejected(
+    judged: list[ChessTransitions], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = torch.nn.functional.huber_loss
+
+    def mean(found: Tensor, expected: Tensor, *, reduction: str = "mean", delta: float) -> Tensor:
+        loss = original(found, expected, reduction="mean", delta=delta)
+        # As if groups of 5 and 11 rows had the same weight.
+        same: Tensor = loss * 8 if reduction == "sum" else loss
+        return same
+
+    monkeypatch.setattr(torch.nn.functional, "huber_loss", mean)
+    arrange = update_variants.arrange
+    monkeypatch.setattr(update_variants, "arrange", lambda batch, cuts, **_: arrange(batch, (5,)))
+    assert not verdict(judged).is_passed
+
+
+@pytest.mark.parametrize("wrong", [torch.nan, torch.inf])
+def test_numbers_that_are_not_finite_are_rejected(
+    wrong: float, judged: list[ChessTransitions], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def spoil(learner: Any) -> None:
+        next(learner.online.parameters()).grad.view(-1)[0] = wrong
+
+    spoil_gradients(monkeypatch, spoil)
+    found = verdict(judged)
+    assert not found.is_passed
+    assert "NonfiniteError" in found.reasons[0]
+
+
+def test_exchanged_networks_are_rejected(
+    judged: list[ChessTransitions], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "update_variants.select_values",
+        lambda online, _, legal: select_values(online, online, legal),
+    )
+    found = verdict(judged)
+    assert any("targets" in reason for reason in found.reasons)
+
+
+def test_another_choice_needs_a_near_tie(
+    judged: list[ChessTransitions], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = update_variants.successor_values
+
+    def worst(variant: Any, learner: Any, batch: Any) -> Any:
+        online, target, legal = original(variant, learner, batch)
+        if variant.name == "split":
+            online = online.clone()
+            online[0] = -online[0]
+        return online, target, legal
+
+    monkeypatch.setattr(update_checks, "successor_values", worst)
+    found = verdict(judged)
+    assert found.flips == 1
+    assert found.unexplained_flips == 1
+    assert found.flip_gap > 0
+    assert not found.is_passed
+
+
+def test_a_near_tie_is_no_error_but_reported(judged: list[ChessTransitions]) -> None:
+    expected = torch.tensor([[0.5, 0.5 - 1e-8, 0.1]], dtype=torch.float64)
+    values = torch.tensor([[-0.2, 0.3, 0.0]], dtype=torch.float64)
+    flips = update_checks.compare_choices(torch.tensor([1]), expected, values, allowed=1e-6)
+    assert (flips.count, flips.unexplained) == (1, 0)
+    assert flips.gap == pytest.approx(1e-8)
+    assert flips.target_difference == pytest.approx(0.5)
+    flips = update_checks.compare_choices(torch.tensor([2]), expected, values, allowed=1e-6)
+    assert (flips.count, flips.unexplained) == (1, 1)
+    flips = update_checks.compare_choices(torch.tensor([0]), expected, values, allowed=1e-6)
+    assert (flips.count, flips.unexplained, flips.target_difference) == (0, 0, 0)
+
+
+def test_zero_and_tiny_tensors_have_a_safe_scale() -> None:
+    big, zero = torch.tensor([1.0, -2.0]).double(), torch.zeros(2).double()
+    error = update_checks.largest_error({"a": big, "b": zero}, {"a": big, "b": zero})
+    assert (error.absolute, error.normalized) == (0, 0)
+    # A zero tensor is judged by the scale of the others, 2 * 1e-3.
+    error = update_checks.largest_error({"a": big, "b": zero + 1e-6}, {"a": big, "b": zero})
+    assert error.absolute == pytest.approx(1e-6)
+    assert error.normalized == pytest.approx(5e-4)
+    # If everything is zero, only zero is right.
+    assert update_checks.largest_error({"b": zero}, {"b": zero}).normalized == 0
+    assert update_checks.largest_error({"b": zero + 1e-30}, {"b": zero}).normalized == torch.inf
+    for wrong in (torch.nan, torch.inf):
+        error = update_checks.largest_error({"a": big * wrong}, {"a": big})
+        assert (error.absolute, error.normalized) == (torch.inf, torch.inf)
+        assert not error.is_finite
+    with pytest.raises(ValueError, match="other tensors"):
+        update_checks.largest_error({"a": big}, {"b": big})
+
+
+def test_the_reference_has_no_hidden_32_bits(
+    batches: list[ChessTransitions], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = update_fixtures.start_state("free")
+    found = update_checks.refer(state, "free", batches[0])
+    assert {one.dtype for one in found.gradients.values()} == {torch.float64}
+    original = Read.read
+
+    def narrow(self: Any, *arguments: Any) -> Tensor:
+        return original(self, *arguments).float().double()
+
+    monkeypatch.setattr(Read, "read", narrow)
+    with pytest.raises(update_checks.PrecisionError, match="float32"):
+        update_checks.refer(state, "free", batches[0])
+
+
+def test_the_reference_is_the_learner_with_64_bits(batches: list[ChessTransitions]) -> None:
+    found = update_checks.refer(update_fixtures.start_state("free"), "free", batches[0])
+    evaluation, gradients = exact(batches[0], by_the_learner)
+    assert abs(found.numbers["values"]["loss"].item() - evaluation.loss) < EXACT
+    for name, gradient in gradients.items():
+        assert (gradient - found.gradients[name]).abs().max() < EXACT
+
+
+@pytest.mark.usefixtures("one_thread")
+@pytest.mark.parametrize("name", ["baseline", "split", "explicit"])
+def test_a_whole_update_is_what_was_checked(name: str, batches: list[ChessTransitions]) -> None:
+    variant = update_variants.VARIANTS[name]
+    state = update_fixtures.start_state("free")
+    one, two = (update_fixtures.fresh_learner(state, "free", CPU) for _ in range(2))
+    with update_variants.installed(variant, one), update_variants.installed(variant, two):
+        update_variants.update(variant, one, batches[0])
+        update_variants.gradients(variant, two, batches[0])
+        two.apply_gradients()
+    assert one.updates == state.updates + 1
+    assert differences(one.capture(), two.capture()) == []
+
+
+@pytest.mark.usefixtures("one_thread")
+def test_a_wrong_step_is_not_blamed_on_gradients(batches: list[ChessTransitions]) -> None:
+    state = update_fixtures.start_state("free")
+    learner = update_fixtures.fresh_learner(state, "free", CPU)
+    found = update_checks.refer(state, "free", batches[0]).gradients
+    narrow = {name: one.float() for name, one in found.items()}
+    # The same device rounds alike, so only a real difference is seen.
+    assert update_checks.step_errors(state, "free", learner, narrow) == (0, 0)
+
+    learner.config = replace(learner.config, polyak=0.0051)
+    change, moments = update_checks.step_errors(state, "free", learner, narrow)
+    assert change > CHANGE_TOLERANCE
+    assert moments <= MOMENT_TOLERANCE
