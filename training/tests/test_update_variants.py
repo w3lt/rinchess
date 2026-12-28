@@ -162,9 +162,9 @@ def test_the_kinds_have_their_shapes() -> None:
     preset = update_variants.plan(batch, "preset").groups
     assert len(preset) == 2
     assert preset[0].rows.stop % 8 == 0
-    assert preset[0].pieces % 4 == 0
     assert all(one.actions % 8 == 0 and one.next_actions % 8 == 0 for one in preset)
     # The split saves at least as much work on pairs as any other multiple of eight.
+    pieces = np.array([update_variants.up(int(one), 4) for one in pieces])
     costs = [k * pieces[k - 1] ** 2 + (64 - k) * pieces[-1] ** 2 for k in range(8, 64, 8)]
     chosen = preset[0].rows.stop
     assert costs[chosen // 8 - 1] == min(costs)
@@ -299,6 +299,38 @@ def test_ten_reads_are_replaced_and_restored(network: str) -> None:
     assert replaced() == [0, 0]
 
 
+def with_at_most(batch: ChessTransitions, pieces: int) -> ChessTransitions:
+    """Keep only rows whose positions have at most so many pieces."""
+    counts = (batch.before.pieces > 0).sum(axis=1)
+    return update_variants.reorder(batch, np.flatnonzero(counts <= pieces))
+
+
+def test_presets_round_every_group(batches: list[ChessTransitions]) -> None:
+    # Also the group with the most pieces, for which the batch itself has no such padding.
+    for limit in (32, 31, 27, 22, 13):
+        for batch in batches:
+            for one in update_variants.plan(with_at_most(batch, limit), "preset").groups:
+                assert one.pieces % 4 == 0
+                assert one.next_pieces % 4 == 0
+
+
+@pytest.mark.usefixtures("one_thread")
+@pytest.mark.parametrize("network", update_fixtures.NETWORKS)
+def test_more_padding_changes_nothing(network: str, batches: list[ChessTransitions]) -> None:
+    state = update_fixtures.start_state(network)
+    learner = update_fixtures.fresh_learner(state, network, CPU)
+    batch = with_at_most(batches[0], 31)
+    inputs = batch.encode(update_fixtures.agent_of(learner)).inputs
+    width = inputs.piece_mask.shape[1]
+    assert width % 4
+    rows, actions = slice(0, len(batch.action)), inputs.legal_mask.shape[1]
+    wider = update_variants.cut(inputs, rows, width + 3, actions)
+    assert wider.piece_mask.shape[1] == width + 3
+    with torch.no_grad():
+        one, two = learner.online(inputs), learner.online(wider)
+    torch.testing.assert_close(two, one, atol=2e-6, rtol=0)
+
+
 # The gate
 
 
@@ -397,6 +429,67 @@ def test_exchanged_networks_are_rejected(
     assert any("targets" in reason for reason in found.reasons)
 
 
+@pytest.mark.parametrize("network", update_fixtures.NETWORKS)
+def test_some_checked_targets_are_clamped(network: str, judged: list[ChessTransitions]) -> None:
+    state = update_checks.with_large_targets(update_fixtures.start_state(network))
+    found = update_checks.refer(state, network, judged[0])
+    assert 0 < found.clamped < len(found.choice)
+
+
+def test_a_missing_clamp_is_rejected(
+    judged: list[ChessTransitions], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unlimited(reward: Any, terminated: Any, truncated: Any, following: Any) -> Any:
+        found = reward.clone()
+        found[~terminated] -= following
+        return found
+
+    monkeypatch.setattr(update_variants, "negamax_targets", unlimited)
+    found = verdict(judged)
+    assert any(reason.startswith("targets") for reason in found.reasons)
+
+
+def test_a_wrong_count_of_clamped_values_is_rejected(
+    judged: list[ChessTransitions], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = update_variants.grouped_gradients
+
+    def silent(*arguments: Any) -> Evaluation:
+        return replace(original(*arguments), clamped=0)
+
+    monkeypatch.setattr(update_variants, "grouped_gradients", silent)
+    assert any("clamped" in reason for reason in verdict(judged).reasons)
+
+
+def test_any_error_rejects_only_its_variant(
+    judged: list[ChessTransitions], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_: Any) -> Evaluation:
+        raise TypeError("Cannot convert a MPS Tensor to float64 dtype")
+
+    monkeypatch.setattr(update_variants, "grouped_gradients", broken)
+    state = update_fixtures.start_state("free")
+    chosen = [update_variants.VARIANTS[one] for one in ("baseline", "split", "explicit")]
+    found = update_checks.verify(chosen, state, "free", judged[:1], CPU)
+    assert [found[one].is_passed for one in ("baseline", "split", "explicit")] == [
+        True,
+        False,
+        True,
+    ]
+    assert found["split"].has_crashed
+    assert not found["explicit"].has_crashed
+
+
+def test_the_worst_gradient_has_a_name() -> None:
+    expected = {"large": torch.tensor([1.0]), "tiny": torch.tensor([1e-9]), "none": torch.zeros(2)}
+    found = expected | {"tiny": torch.tensor([0.0])}
+    # Such an error is small for the whole network, so it is no reason, but it is reported.
+    assert update_checks.largest_error(found, expected).normalized < 1e-6
+    error, name = update_checks.worst_alone(found, expected)
+    assert (error, name) == (1.0, "tiny")
+    assert update_checks.worst_alone(expected, expected)[0] == 0
+
+
 def test_another_choice_needs_a_near_tie(
     judged: list[ChessTransitions], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -411,8 +504,9 @@ def test_another_choice_needs_a_near_tie(
 
     monkeypatch.setattr(update_checks, "successor_values", worst)
     found = verdict(judged)
-    assert found.flips == 1
-    assert found.unexplained_flips == 1
+    # One for each state from which the updates start.
+    assert found.flips == 2
+    assert found.unexplained_flips == 2
     assert found.flip_gap > 0
     assert not found.is_passed
 

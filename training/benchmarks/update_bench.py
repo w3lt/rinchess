@@ -16,6 +16,7 @@ import gc
 import json
 import math
 import os
+import platform
 import statistics
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from dataclasses import dataclass
 from functools import partial
 from itertools import chain
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal
 
 # Unsupported operations must fail instead of moving to the CPU silently. PyTorch reads this
@@ -161,9 +163,14 @@ def run_block(variant: Variant, learner: Learner[ModelInputs], work: Work) -> Bl
 
 
 def order_of(names: Sequence[str], number: int) -> list[str]:
-    """Return the order of a round, in which every name moves one place forward."""
-    start = number % len(names)
-    return [*names[start:], *names[:start]]
+    """Return the order of a round, in which every name moves one place.
+
+    The places are taken from both ends in turn, so the distance between neighbors differs, and
+    ``baseline-again`` does not always follow ``baseline``.
+    """
+    count = len(names)
+    places = [place // 2 if place % 2 == 0 else count - 1 - place // 2 for place in range(count)]
+    return [names[(place + number) % count] for place in places]
 
 
 type Verdict = Literal["faster", "slower", "inconclusive"]
@@ -189,11 +196,15 @@ def spread(ratios: Sequence[float]) -> dict[str, float]:
 
 
 def summarize(
-    blocks: Mapping[str, Sequence[Block]], checks: Mapping[str, Check], reasons: Sequence[str]
+    blocks: Mapping[str, Sequence[Block]],
+    checks: Mapping[str, Check],
+    reasons: Sequence[str],
+    failed: Mapping[str, str] = MappingProxyType({}),
 ) -> dict[str, Any]:
     """Compare all variants with the baseline of the same round.
 
-    ``reasons`` say why no decision can be based on this. Then there is no verdict.
+    ``reasons`` say why no decision can be based on this. Then there is no verdict. ``failed``
+    are the errors of variants that did not finish, which keep the times that they have.
     """
     baseline = blocks["baseline"]
 
@@ -210,16 +221,18 @@ def summarize(
     variants = {}
     for name, own in blocks.items():
         problem = rejection(checks, "baseline" if name == AGAIN else name)
-        found = ratios(name, together)
-        is_judged = not problem and not reasons and name not in ("baseline", AGAIN)
+        is_whole = len(own) == len(baseline)
+        found = ratios(name, together) if is_whole else []
+        is_judged = is_whole and not problem and not reasons and name not in ("baseline", AGAIN)
+        status = "failed" if name in failed else "rejected" if problem else "measured"
         variants[name] = {
-            "status": "rejected" if problem else "measured",
-            "reason": problem,
+            "status": status,
+            "reason": failed.get(name, problem),
             "latency_ms": [block.latency_ms for block in own],
             "throughput_per_s": [block.throughput for block in own],
             "start_digests": sorted({start for block in own for start in block.starts}),
-            "ratio": spread(found),
-            "latency_ratio": spread(ratios(name, alone)),
+            "ratio": spread(found) if is_whole else None,
+            "latency_ratio": spread(ratios(name, alone)) if is_whole else None,
             "verdict": judge(found, noise) if is_judged else None,
         }
     return {"noise": noise, "variants": variants}
@@ -260,19 +273,47 @@ def updates(context: Context) -> dict[str, Any]:
     learner = context.learner()
     entries = {**VARIANTS, AGAIN: VARIANTS["baseline"]}
     names = ["baseline", AGAIN, *(name for name in VARIANTS if name != "baseline")]
-    # The first use of a shape can cost more. The suite `shapes` looks at that.
-    for variant in VARIANTS.values():
+    blocks: dict[str, list[Block]] = {name: [] for name in names}
+    failed: dict[str, str] = {}
+    resting = {name for name, check in context.checks.items() if check.has_crashed}
+
+    def attempt(name: str, work_of: Callable[[Variant], None]) -> None:
+        """Do some work of a variant, whose failure must not take the others along."""
+        nonlocal learner
+        if name in failed or name in resting:
+            return
+        try:
+            work_of(entries[name])
+        except Exception as error:
+            if name in ("baseline", AGAIN):
+                raise
+            failed[name] = f"{type(error).__name__}: {error}"
+        if name in failed:
+            learner = context.learner()
+            gc.collect()
+            if context.device.type == "mps":
+                torch.mps.empty_cache()
+
+    def once(variant: Variant) -> None:
         with installed(variant, learner):
             for batch in work.batches:
                 update(variant, learner, batch)
-    blocks: dict[str, list[Block]] = {name: [] for name in names}
+
+    # The first use of a shape can cost more. The suite `shapes` looks at that.
+    for name in VARIANTS:
+        attempt(name, once)
     for number in range(size.rounds):
         for name in order_of(names, number):
-            blocks[name].append(run_block(entries[name], learner, work))
-    found = summarize(blocks, context.checks, context.reasons)
+            own = blocks[name]
+            attempt(name, lambda variant, own=own: own.append(run_block(variant, learner, work)))  # type: ignore[misc]
+    found = summarize(blocks, context.checks, context.reasons, failed)
+    found["failures"] = [f"updates of {name}: {message}" for name, message in failed.items()]
     rows = []
     for name, one in found["variants"].items():
         ratio = one["ratio"]
+        if ratio is None:
+            rows.append([name, "-", "-", "-", one["status"]])
+            continue
         rows.append(
             [
                 name,
@@ -444,8 +485,20 @@ def optimizer(context: Context) -> dict[str, Any]:
 # Measurements in new processes
 
 
-type Shape = tuple[int, int, int]
-"""Rows, pieces, and actions that are computed together."""
+@dataclass(frozen=True, slots=True)
+class Shape:
+    """What is computed together. Training needs other kernels than only reading values."""
+
+    is_trained: bool
+    rows: int
+    pieces: int
+    actions: int
+
+    @property
+    def size(self) -> tuple[int, int, int]:
+        """The shape, whatever it is used for."""
+        return self.rows, self.pieces, self.actions
+
 
 SEQUENCED = ("baseline", "split", "preset")
 """The variants whose shapes differ."""
@@ -456,9 +509,14 @@ PRIMING = 5
 def shapes_of(batch: ChessTransitions, variant: Variant) -> set[Shape]:
     """Return the shapes in which the positions and the successors of a batch are computed."""
     groups = plan(batch, variant.kind or "control").groups
-    found = {(one.rows.stop - one.rows.start, one.pieces, one.actions) for one in groups}
+    found = {Shape(True, one.rows.stop - one.rows.start, one.pieces, one.actions) for one in groups}
     return found | {
-        (one.following.stop - one.following.start, one.next_pieces, one.next_actions)
+        Shape(
+            False,
+            one.following.stop - one.following.start,
+            one.next_pieces,
+            one.next_actions,
+        )
         for one in groups
         if one.following.stop > one.following.start
     }
@@ -466,11 +524,11 @@ def shapes_of(batch: ChessTransitions, variant: Variant) -> set[Shape]:
 
 def primer_of(batches: Sequence[ChessTransitions], variant: Variant) -> ChessTransitions:
     """Return a smaller batch whose shapes, computed by the learner, are used by no other one."""
-    used = set().union(*(shapes_of(one, variant) for one in batches))
+    used = {shape.size for one in batches for shape in shapes_of(one, variant)}
     rows = len(batches[0].action)
     for count in range(max(rows * 11 // 16, 1), 0, -1):
         found = reorder(batches[0], np.arange(count))
-        if not used & shapes_of(found, VARIANTS["baseline"]):
+        if not used & {shape.size for shape in shapes_of(found, VARIANTS["baseline"])}:
             return found
     raise RuntimeError("every smaller batch has a shape of the sequence")
 
@@ -606,7 +664,12 @@ def run_child(task: Mapping[str, Any]) -> dict[str, Any]:
     done = subprocess.run(command, capture_output=True, text=True, check=False)
     if done.returncode:
         raise RuntimeError(failure_of(done).message)
-    found: dict[str, Any] = json.loads(done.stdout.splitlines()[-1])
+    try:
+        found = json.loads(done.stdout.splitlines()[-1])
+    except (IndexError, ValueError):
+        found = None
+    if not isinstance(found, dict):
+        raise RuntimeError(f"a child ended without an error, but printed no result: {done.stderr}")
     return found
 
 
@@ -736,6 +799,7 @@ def check_record(check: Check) -> dict[str, Any]:
             "largest_gap": check.flip_gap,
             "largest_target_difference": check.choices.target_difference,
         },
+        "worst_gradient_alone": {"error": finite(check.alone[0]), "name": check.alone[1]},
     }
 
 
@@ -745,6 +809,8 @@ def describe_host(device: torch.device, has_defect: bool) -> dict[str, Any]:
     return {
         "processor": processor(),
         "is_virtual_mac": versions["is_virtual_mac"],
+        "system": platform.platform(),
+        "python": platform.python_version(),
         "device": device.type,
         "torch": str(torch.__version__),
         "threads": torch.get_num_threads(),
@@ -767,7 +833,7 @@ def unsuitable(mode: str, host: Mapping[str, Any]) -> list[str]:
 
 
 def report(options: argparse.Namespace) -> dict[str, Any]:
-    """Check and measure everything that was asked for."""
+    """Check and measure everything that was asked for, and write it after each suite."""
     size = QUICK if options.quick else FULL
     mode = "quick" if options.quick else "full"
     failures: list[str] = []
@@ -781,17 +847,26 @@ def report(options: argparse.Namespace) -> dict[str, Any]:
         "network": options.network,
         "suites": {name: dict(skipped) for name in SUITES},
         "failures": failures,
+        "is_complete": False,
     }
+
+    def stop(message: str) -> dict[str, Any]:
+        failures.append(message)
+        for one in found["suites"].values():
+            one["reason"] = message
+        return found | {"is_complete": True}
+
     device = torch.device(options.device)
     if device.type not in [one.type for one in available_devices()]:
-        failures.append(f"there is no device {options.device}")
-        for one in found["suites"].values():
-            one["reason"] = failures[0]
-        return found
+        return stop(f"there is no device {options.device}")
 
     host = describe_host(device, ignores_bias(device))
     reasons = unsuitable(mode, host)
-    found |= {"host": host, "suitability": {"is_suitable": not reasons, "reasons": reasons}}
+    suitability = {"is_suitable": not reasons, "reasons": reasons}
+    found |= {"host": host, "suitability": suitability}
+    cells = [["mode", mode], ["network", options.network]]
+    cells += [[name.replace("_", " "), str(value)] for name, value in host.items()]
+    table("Conditions", ["what", "value"], cells)
     state = start_state(options.network)
     batches = make_batches(max(size.latency + size.throughput, size.sequence), rows=size.rows)
     pieces = [(one.before.pieces > 0).sum(axis=1) for one in batches]
@@ -808,7 +883,12 @@ def report(options: argparse.Namespace) -> dict[str, Any]:
         ),
     }
     judged = [*batches[:CHECKED], example_transitions(size.rows)]
-    checks = verify(VARIANTS.values(), state, options.network, judged, device)
+    try:
+        checks = verify(VARIANTS.values(), state, options.network, judged, device)
+    except Exception as error:
+        reasons.append("the checks failed")
+        suitability["is_suitable"] = False
+        return stop(f"checks: {type(error).__name__}: {error}")
     found["checks"] = {name: check_record(one) for name, one in checks.items()}
     cells = [
         [name, "passed" if one.is_passed else "FAILED: " + "; ".join(one.reasons)]
@@ -823,6 +903,10 @@ def report(options: argparse.Namespace) -> dict[str, Any]:
 
     context = Context(device, options.network, size, state, batches, checks, reasons)
     problem = rejection(checks, "baseline")
+    if problem:
+        reasons.append(problem)
+        suitability["is_suitable"] = False
+    write(found, options.json)
     for name in wanted:
         if name not in SUITES:
             continue
@@ -834,9 +918,13 @@ def report(options: argparse.Namespace) -> dict[str, Any]:
             failures.append(f"{name}: {message}")
         else:
             failures += numbers.pop("failures", [])
+            states = {one["status"] for one in numbers.get("variants", {}).values()}
             status = {"status": "rejected" if problem else "measured", "reason": problem}
+            if states == {"failed"}:
+                status = {"status": "failed", "reason": "no variant has a result"}
             found["suites"][name] = {**status, **numbers}
-    return found
+        write(found, options.json)
+    return found | {"is_complete": True}
 
 
 def write(found: Mapping[str, Any], path: Path | None) -> None:
@@ -858,6 +946,8 @@ CONDITIONS = (
     "mode",
     "network",
     "host.processor",
+    "host.system",
+    "host.python",
     "host.device",
     "host.torch",
     "host.threads",
@@ -917,6 +1007,7 @@ def compare(
     return {
         "revisions": [value(report, "host.revision") for report in (base, new)],
         "labels": [report["label"] for report in (base, new)],
+        "are_dirty": [value(report, "host.is_dirty") for report in (base, new)],
         "ms_in_a_row": [before, after],
         "saved_ms": before - after,
         "throughput_ratio": after / before,
@@ -932,6 +1023,16 @@ def compare(
 def show_comparison(found: Mapping[str, Any]) -> None:
     """Print the result of ``compare``."""
     before, after = found["ms_in_a_row"]
+    names = ("before", "after")
+    about = zip(names, found["labels"], found["revisions"], found["are_dirty"], strict=True)
+    table(
+        "Reports",
+        ["report", "label", "revision", "uncommitted changes"],
+        [
+            [name, label or "-", str(revision), "yes" if dirty else "no"]
+            for name, label, revision, dirty in about
+        ],
+    )
     cells = [
         f"{before:,.1f}",
         f"{after:,.1f}",
@@ -946,6 +1047,8 @@ def show_comparison(found: Mapping[str, Any]) -> None:
         "\nThe noise is that within a report. Compare two reports of the same revision as well: "
         "a change must be larger than that difference too."
     )
+    if any(found["are_dirty"]):
+        print("\nWith uncommitted changes, a revision does not say which code was measured.")
     if found["justified"]:
         print(f"\nOther work ({', '.join(found['justified'])}): {found['justification']}")
     if found["reasons"]:
@@ -962,7 +1065,9 @@ def main() -> None:
         "--compare", nargs=2, type=Path, metavar=("BASE", "NEW"), help="compare two reports"
     )
     mode.add_argument("--child", type=json.loads, help=argparse.SUPPRESS)
-    parser.add_argument("--device", default="cpu", choices=["cpu", "mps"])
+    parser.add_argument(
+        "--device", choices=["cpu", "mps"], help="needed for --full, otherwise cpu without it"
+    )
     parser.add_argument("--network", default="free", choices=NETWORKS)
     parser.add_argument(
         "--suite", nargs="+", choices=["checks", *SUITES], help="all without it, checks always"
@@ -975,6 +1080,11 @@ def main() -> None:
     options = parser.parse_args()
     if options.justify and not options.compare:
         parser.error("--justify belongs to --compare")
+    if options.full and not options.device:
+        parser.error("--full needs a --device, because its verdicts are only about that one")
+    options.device = options.device or "cpu"
+    if options.json and (options.json.is_dir() or not options.json.parent.is_dir()):
+        parser.error(f"--json: cannot write a file at {options.json}")
     if options.compare:
         base, new = (json.loads(path.read_text()) for path in options.compare)
         try:

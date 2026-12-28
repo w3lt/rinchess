@@ -296,10 +296,13 @@ uv run --locked python benchmarks/update_bench.py --compare base.json new.json
 CPU computes the same ones with 64 bits. Values, targets, gradients, changes of both networks, and
 moments may be twice as far from that as those of `baseline` on the same device, or 1e-6 of the
 largest number if that is more. The older tolerances between devices apply as well, and steps for
-given gradients are compared as in `learner_check.py`. If two actions of a successor are so close
+given gradients are compared as in `learner_check.py`. One batch is computed once more with a
+target network whose values are beyond 1, because a missing limit of the targets would not be seen
+otherwise. If two actions of a successor are so close
 that rounding exchanges them, the report counts that and says how much the target changes. It is an
 error if they are further apart than wrong values can explain. A way that fails is still measured,
-but marked as rejected and without a verdict.
+but marked as rejected and without a verdict. If it ends with an exception, the others go on
+without it.
 
 **What the suites measure**
 
@@ -310,13 +313,14 @@ but marked as rejected and without a verdict.
   an update.
 - `shapes`: the first pass over a sequence of batches against later ones. The difference is **not**
   the time of compilation: it also contains memory that is reserved and caches that are filled. The
-  report shows whether it follows new shapes, and what an empty cache of memory costs again.
+  report shows whether it follows new shapes, for training or for reading values, and what an empty cache of memory costs again.
 - `memory`: one process for each way. PyTorch cannot say how much memory `mps` used at most.
 
-`--compare` needs two reports about the same batches, the same first learner, network, machine, and
-version of PyTorch. If only the work differs and there is a reason, `--justify` records it.
+`--compare` needs two reports about the same batches, the same first learner, network, processor,
+device, system, and versions of Python and PyTorch. If only the work differs and there is a reason, `--justify` records it.
 
-**Limits.** Only `--full` on a physical machine without other work has verdicts. The games are
+**Limits.** Only `--full` on a physical machine has verdicts, and only for the `--device` that it needs. The
+program cannot see whether the machine has other work, so that is up to you. The games are
 random, so there are more endgames than strong players would reach, and less padding to save with
 them. An update begins with transitions that were already drawn and rebuilt. Rotating the order
 reduces the influence of heat but does not remove it.

@@ -13,6 +13,7 @@ gradients between devices, and those of steps of the optimizer for given gradien
 """
 
 import math
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -42,6 +43,9 @@ FACTOR = 2
 SHARE = 1e-3
 """A tensor counts as at least this large, relative to the largest one of its kind. Otherwise one
 that is zero or nearly so would have no scale at all."""
+
+LARGE = 4
+"""How much larger the targets of ``with_large_targets`` are."""
 
 KINDS = (
     "values",
@@ -116,6 +120,20 @@ def widened_rewards(transitions: ChessTransitions) -> ChessTransitions:
     return replace(transitions, reward=reward)
 
 
+def with_large_targets(state: LearnerState) -> LearnerState:
+    """Return a state whose target network has values beyond 1, so that targets are clamped.
+
+    After a few steps no value is that large, and a missing clamp would not be seen.
+    """
+    tensors = dict(state.target.tensors)
+    last = [name for name in tensors if re.search(r"head\.(value|advantage)\.3\.", name)]
+    if len(last) != 4:
+        raise ValueError(f"the head has other last layers: {last}")
+    for name in last:
+        tensors[name] = tensors[name] * LARGE
+    return replace(state, target=replace(state.target, tensors=tensors))
+
+
 # Errors
 
 
@@ -156,6 +174,22 @@ def largest_error(found: Tensors, expected: Tensors) -> Error:
         if distance:
             worst = worst.or_worse(Error(distance, distance / scale if scale else math.inf))
     return worst
+
+
+def worst_alone(found: Tensors, expected: Tensors) -> tuple[float, str]:
+    """Return the largest error of a tensor relative to that tensor alone, and its name.
+
+    Such an error of a tiny tensor is no reason against a variant, but it should be known, because
+    AdamW divides by the size of gradients.
+    """
+    errors = [(0.0, "")]
+    for name, tensor in expected.items():
+        if tensor.numel():
+            one, two = found[name].double(), tensor.double()
+            distance, size = (one - two).abs().max().item(), two.abs().max().item()
+            if distance:
+                errors.append((distance / size if size else math.inf, name))
+    return max(errors)
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,6 +253,8 @@ class Outcome:
     target: Tensor
     steps: frozenset[float]
     updates: int
+    clamped: int
+    """How many values of successors are beyond 1."""
 
     @property
     def gradients(self) -> Tensors:
@@ -298,7 +334,8 @@ def refer(
         "targets": {"targets": y},
         "gradients": found,
     }
-    return Outcome(**after, choice=choice, online=online, target=target)
+    clamped = int((following.abs() > 1).sum())
+    return Outcome(**after, choice=choice, online=online, target=target, clamped=clamped)
 
 
 def _parameters(learner: Learner[ModelInputs]) -> Iterator[tuple[str, Any]]:
@@ -332,7 +369,8 @@ def observe(
         "targets": {"targets": evaluation.targets.cpu()},
         "gradients": found,
     }
-    return Outcome(**after, choice=choice, online=online, target=target)
+    clamped = evaluation.clamped
+    return Outcome(**after, choice=choice, online=online, target=target, clamped=clamped)
 
 
 def step_errors(
@@ -390,6 +428,10 @@ class Check:
     step_moments: float = 0.0
     """The errors of the step alone, see ``step_errors``."""
     choices: Flips = Flips()
+    alone: tuple[float, str] = (0.0, "")
+    """The gradient with the largest error relative to itself, see ``worst_alone``."""
+    has_crashed: bool = False
+    """Whether there was an exception instead of a result."""
 
     @property
     def is_passed(self) -> bool:
@@ -422,6 +464,9 @@ class _Sum:
     moments: float = 0.0
     problems: list[str] = field(default_factory=list)
     choices: list[tuple[Tensor, Outcome]] = field(default_factory=list)
+    choosing: float = 0.0
+    """The largest absolute error of the values by which successors are chosen."""
+    alone: tuple[float, str] = (0.0, "")
 
     def add(
         self,
@@ -446,6 +491,14 @@ class _Sum:
                 f"{found.updates} updates and steps {sorted(found.steps)}, "
                 f"not {expected.updates} and {sorted(expected.steps)}"
             )
+        self.alone = max(self.alone, worst_alone(found.gradients, expected.gradients))
+        choosing = _legal(found.online, found.online), _legal(expected.online, expected.online)
+        self.choosing = max(self.choosing, largest_error(*choosing).absolute)
+        # Rounding may move values across the limit, but only those that are close to it.
+        values = expected.target.gather(1, expected.choice[:, None]).abs()
+        least, most = (int((values > 1 + side * ABSOLUTE).sum()) for side in (1, -1))
+        if not least <= found.clamped <= most:
+            self.problems.append(f"{found.clamped} clamped values, not {expected.clamped}")
         self.choices.append((found.choice, best))
 
 
@@ -468,8 +521,7 @@ def _judge(own: _Sum, baseline: _Sum, is_baseline: bool) -> Check:
         reasons.append(f"moments of the step: error {own.moments:.1e} above {MOMENT_TOLERANCE}")
 
     # The gate of the successors in the unit of values. The learner itself has the older one.
-    usual = baseline.errors["successors"]
-    allowed = ABSOLUTE if is_baseline else max(FACTOR * usual.absolute, FLOOR)
+    allowed = ABSOLUTE if is_baseline else max(FACTOR * baseline.choosing, FLOOR)
     flips = Flips()
     for choice, best in own.choices:
         flips = flips.plus(compare_choices(choice, best.online, best.target, allowed))
@@ -478,7 +530,7 @@ def _judge(own: _Sum, baseline: _Sum, is_baseline: bool) -> Check:
             f"{flips.unexplained} other choices of successors without a near-tie, "
             f"up to {flips.gap:.1e} apart where {2 * allowed:.1e} is allowed"
         )
-    return Check(tuple(reasons), errors, own.devices, own.change, own.moments, flips)
+    return Check(tuple(reasons), errors, own.devices, own.change, own.moments, flips, own.alone)
 
 
 def verify(
@@ -488,7 +540,11 @@ def verify(
     batches: Sequence[ChessTransitions],
     device: torch.device,
 ) -> dict[str, Check]:
-    """Compare complete updates of variants with 64 bits. ``baseline`` must be the first."""
+    """Compare complete updates of variants with 64 bits. ``baseline`` must be the first.
+
+    The first batch is computed once more ``with_large_targets``. An exception only rejects the
+    variant that raised it, whatever it is.
+    """
     variants = list(variants)
     if not variants or variants[0].name != "baseline":
         raise ValueError("the first variant must be the baseline")
@@ -496,27 +552,30 @@ def verify(
     usual = fresh_learner(state, network, torch.device("cpu"))
     sums = {variant.name: _Sum() for variant in variants}
     failed: dict[str, str] = {}
-    for transitions in batches:
-        best = refer(state, network, transitions)
+    cases = [(state, one) for one in batches] + [(with_large_targets(state), batches[0])]
+    for start, transitions in cases:
+        best = refer(start, network, transitions)
 
-        def refer_to(choice: Tensor, batch: ChessTransitions = transitions) -> Outcome:
-            return refer(state, network, batch, choice)
+        def refer_to(
+            choice: Tensor, start: LearnerState = start, batch: ChessTransitions = transitions
+        ) -> Outcome:
+            return refer(start, network, batch, choice)
 
         for variant in variants:
             if variant.name in failed:
                 continue
             try:
-                found = observe(variant, learner, state, transitions)
-                steps = step_errors(state, learner, usual, found.gradients)
+                found = observe(variant, learner, start, transitions)
+                steps = step_errors(start, learner, usual, found.gradients)
                 sums[variant.name].add(steps, found, best, refer_to)
-            except (ArithmeticError, ValueError, RuntimeError) as error:
+            except Exception as error:
                 failed[variant.name] = f"{type(error).__name__}: {error}"
                 learner = fresh_learner(state, network, device)
     if "baseline" in failed:
         why = f"the baseline failed: {failed['baseline']}"
-        return {name: Check((failed.get(name, why),)) for name in sums}
+        return {name: Check((failed.get(name, why),), has_crashed=name in failed) for name in sums}
     return {
-        name: Check((failed[name],))
+        name: Check((failed[name],), has_crashed=True)
         if name in failed
         else _judge(own, sums["baseline"], name == "baseline")
         for name, own in sums.items()

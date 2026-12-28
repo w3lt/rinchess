@@ -1,9 +1,12 @@
 """The benchmark of updates repeats its work, and reports what it measured and what it did not."""
 
 import json
+import platform
+import subprocess
 import sys
 from collections import Counter
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -168,6 +171,9 @@ def test_the_order_rotates() -> None:
     for place in range(7):
         times = Counter(order[place] for order in orders)
         assert set(times.values()) <= {1, 2}
+    # Nor does one of them always follow the same other one.
+    pairs = Counter(pair for order in orders for pair in pairwise(order))
+    assert max(pairs.values()) <= 3
 
 
 # Verdicts
@@ -255,18 +261,29 @@ def test_the_primer_has_unused_shapes() -> None:
         variant = update_variants.VARIANTS[name]
         primer = update_bench.primer_of(batches, variant)
         used = set().union(*(update_bench.shapes_of(one, variant) for one in batches))
-        assert not used & update_bench.shapes_of(primer, update_variants.VARIANTS["baseline"])
+        own = update_bench.shapes_of(primer, update_variants.VARIANTS["baseline"])
+        # Neither for training nor for reading.
+        assert not {one.size for one in used} & {one.size for one in own}
         assert len(primer.action) < 64
+
+
+def test_a_shape_that_was_only_read_is_new_for_training(batches: list[ChessTransitions]) -> None:
+    baseline = update_variants.VARIANTS["baseline"]
+    shapes = update_bench.shapes_of(batches[0], baseline)
+    assert {one.is_trained for one in shapes} == {True, False}
+    (trained,) = (one for one in shapes if one.is_trained)
+    assert trained not in {replace(one, is_trained=False) for one in shapes}
 
 
 def test_shapes_belong_to_groups(batches: list[ChessTransitions]) -> None:
     batch = batches[0]
     pieces = (batch.before.pieces > 0).sum(axis=1)
     whole = update_bench.shapes_of(batch, update_variants.VARIANTS["baseline"])
-    assert (16, int(pieces.max()), int(batch.before.action_count.max())) in whole
+    size = (16, int(pieces.max()), int(batch.before.action_count.max()))
+    assert update_bench.Shape(True, *size) in whole
     assert whole == update_bench.shapes_of(batch, update_variants.VARIANTS["control"])
     split = update_bench.shapes_of(batch, update_variants.VARIANTS["split"])
-    assert {one[0] for one in split} <= {8, 7, 6}
+    assert {one.rows for one in split} <= {8, 7, 6}
 
 
 def test_the_first_pass_is_divided_by_new_and_seen_shapes() -> None:
@@ -330,9 +347,7 @@ def test_a_failed_child_is_a_failure(
         return {"process_peak_resident": 2**20}
 
     monkeypatch.setattr(update_bench, "run_child", broken)
-    monkeypatch.setattr(
-        update_bench, "verify", lambda variants, *_: {one.name: PASSED for one in variants}
-    )
+    passing(monkeypatch)
     code, found = run(monkeypatch, tmp_path / "a.json", "--quick", "--suite", "memory")
     assert code == 1
     variants = found["suites"]["memory"]["variants"]
@@ -410,7 +425,140 @@ def test_a_wrong_device_is_measured_but_rejected(
     assert "baseline" in found["suites"]["optimizer"]["reason"]
     assert found["suites"]["optimizer"]["parts"]
     assert any("defect" in reason for reason in found["suitability"]["reasons"])
+    assert any("baseline" in reason for reason in found["suitability"]["reasons"])
     assert any("baseline" in failure for failure in found["failures"])
+
+
+def passing(monkeypatch: pytest.MonkeyPatch, **others: update_checks.Check) -> None:
+    monkeypatch.setattr(
+        update_bench,
+        "verify",
+        lambda variants, *_: {one.name: others.get(one.name, PASSED) for one in variants},
+    )
+
+
+def dying(monkeypatch: pytest.MonkeyPatch, name: str, after: int = 0) -> list[str]:
+    """Let updates of a variant fail after some of them. Returns whose updates were made."""
+    original, calls = update_variants.update, []
+
+    def fragile(variant: Any, learner: Any, batch: Any) -> Any:
+        calls.append(variant.name)
+        if variant.name == name and calls.count(name) > after:
+            raise RuntimeError("MPS backend out of memory")
+        return original(variant, learner, batch)
+
+    monkeypatch.setattr(update_bench, "update", fragile)
+    return calls
+
+
+@pytest.mark.parametrize("after", [0, 11])
+def test_a_dying_variant_does_not_take_the_others_along(
+    after: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passing(monkeypatch)
+    dying(monkeypatch, "split", after)
+    code, found = run(monkeypatch, tmp_path / "a.json", "--quick", "--suite", "updates")
+    assert code == 1
+    updates = found["suites"]["updates"]
+    assert updates["status"] == "measured"
+    split = updates["variants"].pop("split")
+    assert split["status"] == "failed"
+    assert "out of memory" in split["reason"]
+    assert split["verdict"] is None
+    assert len(split["throughput_per_s"]) == (1 if after else 0)
+    assert len(updates["variants"]) == 6
+    for one in updates["variants"].values():
+        assert one["status"] == "measured"
+        assert len(one["throughput_per_s"]) == 2
+        assert set(one["start_digests"]) == {found["fixture"]["state_digest"]}
+    assert found["failures"] == ["updates of split: RuntimeError: MPS backend out of memory"]
+
+
+def test_a_variant_that_died_in_its_check_is_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passing(monkeypatch, split=update_checks.Check(("RuntimeError: memory",), has_crashed=True))
+    calls = dying(monkeypatch, "none")
+    _, found = run(monkeypatch, tmp_path / "a.json", "--quick", "--suite", "updates")
+    assert "split" not in calls
+    assert found["suites"]["updates"]["variants"]["split"]["status"] == "rejected"
+
+
+def test_nothing_is_compared_without_the_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passing(monkeypatch)
+    dying(monkeypatch, "baseline")
+    code, found = run(monkeypatch, tmp_path / "a.json", "--quick", "--suite", "updates")
+    assert code == 1
+    assert found["suites"]["updates"]["status"] == "failed"
+
+
+def test_broken_checks_are_a_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_: object) -> None:
+        raise KeyError("exp_avg")
+
+    monkeypatch.setattr(update_bench, "verify", broken)
+    code, found = run(monkeypatch, tmp_path / "a.json", "--quick")
+    assert code == 1
+    assert found["failures"] == ["checks: KeyError: 'exp_avg'"]
+    assert {one["status"] for one in found["suites"].values()} == {"not run"}
+    assert not found["suitability"]["is_suitable"]
+
+
+def test_a_report_is_written_after_each_suite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passing(monkeypatch)
+
+    def stopped(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setitem(update_bench.SUITES, "memory", stopped)
+    path = tmp_path / "a.json"
+    with pytest.raises(KeyboardInterrupt):
+        run(monkeypatch, path, "--quick", "--suite", "optimizer", "memory")
+    found = json.loads(path.read_text())
+    assert found["suites"]["optimizer"]["status"] == "measured"
+    assert found["suites"]["memory"]["status"] == "not run"
+    assert not found["is_complete"]
+
+
+def test_a_suite_without_any_result_has_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passing(monkeypatch)
+
+    def broken(_: Any) -> None:
+        raise RuntimeError("MPS backend out of memory")
+
+    monkeypatch.setattr(update_bench, "run_child", broken)
+    _, found = run(monkeypatch, tmp_path / "a.json", "--quick", "--suite", "memory")
+    assert found["suites"]["memory"]["status"] == "failed"
+
+
+@pytest.mark.parametrize("output", ["", "no json", "[1]"])
+def test_unreadable_children_are_failures(output: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    done = subprocess.CompletedProcess([], 0, output, "")
+    monkeypatch.setattr(subprocess, "run", lambda *_, **__: done)
+    with pytest.raises(RuntimeError, match="no result"):
+        update_bench.run_child({})
+
+
+def test_the_conditions_are_shown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    passing(monkeypatch)
+    _, found = run(
+        monkeypatch, tmp_path / "a.json", "--quick", "--suite", "optimizer", "--network", "spatial"
+    )
+    printed = capsys.readouterr().out
+    host = found["host"]
+    assert host["system"] == platform.platform()
+    assert host["python"] == platform.python_version()
+    for text in ("cpu", "spatial", "quick", host["processor"], host["system"], host["torch"]):
+        assert text in printed
+    assert found["is_complete"]
 
 
 def test_a_missing_device_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -428,9 +576,7 @@ def test_a_broken_suite_does_not_stop_the_others(
         raise RuntimeError("MPS backend out of memory")
 
     monkeypatch.setitem(update_bench.SUITES, "attention", broken)
-    monkeypatch.setattr(
-        update_bench, "verify", lambda variants, *_: {one.name: PASSED for one in variants}
-    )
+    passing(monkeypatch)
     code, found = run(
         monkeypatch, tmp_path / "a.json", "--quick", "--suite", "attention", "optimizer"
     )
@@ -442,7 +588,16 @@ def test_a_broken_suite_does_not_stop_the_others(
 
 
 @pytest.mark.parametrize(
-    "arguments", [[], ["--quick", "--full"], ["--quick", "--network", "softmax"]]
+    "arguments",
+    [
+        [],
+        ["--quick", "--full"],
+        ["--quick", "--network", "softmax"],
+        ["--full"],  # Which device decides must be said.
+        ["--quick", "--json", "/no/such/directory/a.json"],
+        ["--quick", "--json", "/"],
+        ["--quick", "--justify", "a reason"],
+    ],
 )
 def test_wrong_usage(arguments: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "argv", ["update_bench.py", *arguments])
@@ -468,6 +623,9 @@ def a_report(time_ms: float = 200.0, noise: float = 0.01, **changes: Any) -> dic
             "device": "mps",
             "torch": "2.16.0",
             "threads": 4,
+            "system": "macOS-26.6",
+            "python": "3.13.1",
+            "is_dirty": False,
             "is_release_build": True,
             "revision": "a",
         },
@@ -522,6 +680,8 @@ def test_a_change_within_the_noise_is_inconclusive() -> None:
         ("host__device", "cpu"),
         ("host__torch", "2.17.0"),
         ("host__threads", 10),
+        ("host__system", "macOS-26.7"),
+        ("host__python", "3.14.0"),
         ("fixture__digest", "other"),
         ("fixture__state_digest", "other"),
     ],
@@ -561,7 +721,11 @@ def test_reports_are_compared_from_the_command_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     paths = [tmp_path / name for name in ("a.json", "b.json", "c.json")]
-    reports = a_report(200), a_report(180), a_report(180, network="spatial")
+    reports = (
+        a_report(200, label="before"),
+        a_report(180, label="after", host__is_dirty=True, host__revision="b7"),
+        a_report(180, network="spatial"),
+    )
     for path, one in zip(paths, reports, strict=True):
         path.write_text(json.dumps(one))
 
@@ -573,5 +737,6 @@ def test_reports_are_compared_from_the_command_line(
     printed = capsys.readouterr().out
     assert "0.900" in printed
     assert "faster" in printed
+    assert all(one in printed for one in ("before", "after", "b7", "uncommitted"))
     with pytest.raises(SystemExit, match="network"):
         compare(paths[0], paths[2])

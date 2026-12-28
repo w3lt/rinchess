@@ -92,7 +92,7 @@ def arrange(
 ) -> Plan:
     """Order the rows by their pieces, stably, and cut them into groups before these rows.
 
-    ``is_full`` keeps the padding of the whole batch. A group never has more pieces than it.
+    ``is_full`` keeps the padding of the whole batch.
     """
     before = (transitions.before.pieces > 0).sum(axis=1)
     order = np.argsort(before, kind="stable")
@@ -102,11 +102,10 @@ def arrange(
     next_actions = transitions.after.action_count[order][live]
     starts = np.concatenate([[0], np.cumsum(live)])
 
-    def width(counts: NDArray[Any], part: slice, step: int, is_limited: bool) -> int:
+    def width(counts: NDArray[Any], part: slice, step: int) -> int:
         if part.start == part.stop:
             return 0
-        found = up(int(counts[slice(None) if is_full else part].max()), step)
-        return min(found, int(counts.max())) if is_limited else found
+        return up(int(counts[slice(None) if is_full else part].max()), step)
 
     groups = []
     for start, stop in zip((0, *cuts), (*cuts, len(order)), strict=True):
@@ -118,10 +117,10 @@ def arrange(
             Group(
                 rows=rows,
                 following=following,
-                pieces=width(pieces, rows, piece_step, True),
-                actions=width(actions, rows, action_step, False),
-                next_pieces=width(next_pieces, following, piece_step, True),
-                next_actions=width(next_actions, following, action_step, False),
+                pieces=width(pieces, rows, piece_step),
+                actions=width(actions, rows, action_step),
+                next_pieces=width(next_pieces, following, piece_step),
+                next_actions=width(next_actions, following, action_step),
             )
         )
     return Plan(order, tuple(groups), action_step)
@@ -134,7 +133,8 @@ def plan(transitions: ChessTransitions, kind: Kind) -> Plan:
         return arrange(transitions, ())
     if kind != "preset":
         return arrange(transitions, (count // 2,), is_full=kind == "split-full")
-    pieces = np.sort((transitions.before.pieces > 0).sum(axis=1)).astype(int)
+    counts = np.sort((transitions.before.pieces > 0).sum(axis=1))
+    pieces = [up(int(one), PRESET_PIECES) for one in counts]
     costs = {
         size: size * pieces[size - 1] ** 2 + (count - size) * pieces[-1] ** 2
         for size in range(PRESET_ROWS, count, PRESET_ROWS)
@@ -204,10 +204,12 @@ def encode(
 
 
 def cut(inputs: ModelInputs, rows: slice, pieces: int, actions: int) -> ModelInputs:
-    """Return some rows with less padding.
+    """Return some rows with less padding, or with more places for pieces.
 
-    The number of a square without a piece is the number of all pieces, so it changes too.
+    The number of a square without a piece is the number of all places, so it changes too.
     """
+    width = inputs.piece_mask.shape[1]
+    more = max(pieces - width, 0)
     values: dict[str, Any] = {}
     for field in fields(inputs):
         tensor = getattr(inputs, field.name)
@@ -218,11 +220,12 @@ def cut(inputs: ModelInputs, rows: slice, pieces: int, actions: int) -> ModelInp
         if field.name in _PER_ACTION:
             tensor = tensor[:, :actions]
         elif field.name in ("piece_square", "piece_mask", "piece_to_square"):
-            tensor = tensor[:, :pieces]
+            sides = (0, 0) * (tensor.dim() - 2) + (0, more)
+            tensor = functional.pad(tensor[:, :pieces], sides)
         elif field.name == "piece_to_piece":
-            tensor = tensor[:, :pieces, :pieces]
+            tensor = functional.pad(tensor[:, :pieces, :pieces], (0, 0, 0, more, 0, more))
         elif field.name == "piece_slot":
-            tensor = tensor.clamp(max=pieces)
+            tensor = tensor.masked_fill(tensor >= min(pieces, width), pieces)
         values[field.name] = tensor.contiguous()
     return ModelInputs(**values)
 
