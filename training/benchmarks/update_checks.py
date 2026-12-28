@@ -336,18 +336,20 @@ def observe(
 
 
 def step_errors(
-    state: LearnerState, network: str, learner: Learner[ModelInputs], found: Tensors
+    state: LearnerState,
+    learner: Learner[ModelInputs],
+    reference: Learner[ModelInputs],
+    found: Tensors,
 ) -> tuple[float, float]:
     """Compare only the optimizer and the target network, for the same gradients.
 
     This is the comparison of ``learner_check``, whose tolerances are meant for it: ``STEPS``
-    steps on the device and on the CPU, both with 32 bits, because the rounding of the parameters
-    alone is almost as large as the tolerance. Returns the largest relative errors of changes and
-    of moments.
+    steps on the device and by ``reference`` on the CPU, both with 32 bits. The rounding of the
+    parameters alone is almost as large as the tolerance, so 64 bits would hide the rest. Returns
+    the largest relative errors of changes and of moments.
     """
-    reference = fresh_learner(state, network, torch.device("cpu"))
-    reset(learner, state)
     for one in (learner, reference):
+        reset(one, state)
         for _ in range(STEPS):
             one.apply_gradients(found)
     here, there = (_after(state, one)["numbers"] for one in (learner, reference))
@@ -491,6 +493,7 @@ def verify(
     if not variants or variants[0].name != "baseline":
         raise ValueError("the first variant must be the baseline")
     learner = fresh_learner(state, network, device)
+    usual = fresh_learner(state, network, torch.device("cpu"))
     sums = {variant.name: _Sum() for variant in variants}
     failed: dict[str, str] = {}
     for transitions in batches:
@@ -504,7 +507,7 @@ def verify(
                 continue
             try:
                 found = observe(variant, learner, state, transitions)
-                steps = step_errors(state, network, learner, found.gradients)
+                steps = step_errors(state, learner, usual, found.gradients)
                 sums[variant.name].add(steps, found, best, refer_to)
             except (ArithmeticError, ValueError, RuntimeError) as error:
                 failed[variant.name] = f"{type(error).__name__}: {error}"

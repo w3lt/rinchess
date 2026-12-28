@@ -490,13 +490,13 @@ def test_a_whole_update_is_what_was_checked(name: str, batches: list[ChessTransi
 @pytest.mark.usefixtures("one_thread")
 def test_a_wrong_step_is_not_blamed_on_gradients(batches: list[ChessTransitions]) -> None:
     state = update_fixtures.start_state("free")
-    learner = update_fixtures.fresh_learner(state, "free", CPU)
+    learner, usual = (update_fixtures.fresh_learner(state, "free", CPU) for _ in range(2))
     found = update_checks.refer(state, "free", batches[0]).gradients
     narrow = {name: one.float() for name, one in found.items()}
     # The same device rounds alike, so only a real difference is seen.
-    assert update_checks.step_errors(state, "free", learner, narrow) == (0, 0)
+    assert update_checks.step_errors(state, learner, usual, narrow) == (0, 0)
 
     learner.config = replace(learner.config, polyak=0.0051)
-    change, moments = update_checks.step_errors(state, "free", learner, narrow)
+    change, moments = update_checks.step_errors(state, learner, usual, narrow)
     assert change > CHANGE_TOLERANCE
     assert moments <= MOMENT_TOLERANCE

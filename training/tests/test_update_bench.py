@@ -1,17 +1,37 @@
 """The benchmark of updates repeats its work, and reports what it measured and what it did not."""
 
+import json
+import sys
+from collections import Counter
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
+import update_bench  # noqa: E402
+import update_checks  # noqa: E402
 import update_fixtures  # noqa: E402
+import update_variants  # noqa: E402
 from rinchess_rl.learning import ChessTransitions  # noqa: E402
 from rinchess_rl.learning.state import differences  # noqa: E402
 from rinchess_rl.population import EIGHT_VARIANTS, pilot8_config  # noqa: E402
 
 CPU = torch.device("cpu")
+TINY = update_bench.Size(
+    rounds=2,
+    warm=1,
+    latency=2,
+    throughput=2,
+    sequence=2,
+    repeats=2,
+    seconds=0.0,
+    rows=8,
+    sizes=(2, 4),
+)
+PASSED = update_checks.Check(())
 
 
 @pytest.fixture(scope="module")
@@ -79,3 +99,259 @@ def test_a_learner_can_go_back(batches: list[ChessTransitions]) -> None:
     update_fixtures.reset(learner, state)
     assert differences(learner.capture(), state) == []
     assert update_fixtures.state_digest(learner.capture()) == before
+
+
+# Blocks
+
+
+class Log:
+    """The order in which clocks are read, updates are made, and the device is waited for."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.events: list[str] = []
+        self.starts: list[str] = []
+        update = update_variants.update
+
+        def now() -> float:
+            self.events.append("clock")
+            return float(len(self.events))
+
+        def logged(variant: Any, learner: Any, batch: Any) -> Any:
+            self.events.append("update")
+            return update(variant, learner, batch)
+
+        monkeypatch.setattr(update_bench, "now", now)
+        monkeypatch.setattr(update_bench, "finish", lambda _: self.events.append("finish"))
+        monkeypatch.setattr(update_bench, "update", logged)
+
+
+def block(batches: list[ChessTransitions], name: str = "baseline") -> update_bench.Block:
+    state = update_fixtures.start_state("free")
+    learner = update_fixtures.fresh_learner(state, "free", CPU)
+    size = replace(TINY, latency=2, throughput=3)
+    work = update_bench.Work(state, [batches[n % 3] for n in range(5)], size)
+    return update_bench.run_block(update_variants.VARIANTS[name], learner, work)
+
+
+def test_what_is_synchronized(
+    batches: list[ChessTransitions], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = Log(monkeypatch)
+    found = block(batches)
+    timed = " ".join(log.events)
+    # Latency waits before and after each update. Throughput only waits once, at the end.
+    assert timed.count("clock update finish clock") == 2
+    assert timed.endswith("finish clock update update update finish clock")
+    # The clock counts events here, so nothing else happened in between.
+    assert len(found.latency_ms) == 2
+    assert found.throughput == pytest.approx(3 / 5)
+
+
+@pytest.mark.parametrize("name", update_variants.VARIANTS)
+def test_blocks_start_from_the_same_state(name: str, batches: list[ChessTransitions]) -> None:
+    expected = update_fixtures.state_digest(update_fixtures.start_state("free"))
+    assert block(batches, name).starts == (expected, expected)
+
+
+def test_another_start_is_an_error(
+    batches: list[ChessTransitions], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(update_bench, "reset", lambda *_: None)
+    with pytest.raises(RuntimeError, match="another state"):
+        block(batches)
+
+
+def test_the_order_rotates() -> None:
+    names = [str(n) for n in range(7)]
+    orders = [update_bench.order_of(names, number) for number in range(10)]
+    assert all(sorted(order) == names for order in orders)
+    for place in range(7):
+        times = Counter(order[place] for order in orders)
+        assert set(times.values()) <= {1, 2}
+
+
+# Verdicts
+
+
+@pytest.mark.parametrize(
+    ("ratios", "noise", "expected"),
+    [
+        ([0.90, 0.91, 0.89, 0.90], 0.02, "faster"),
+        ([1.10, 1.11, 1.09, 1.10], 0.02, "slower"),
+        ([0.99, 0.985, 0.99, 0.99], 0.02, "inconclusive"),
+        ([0.80, 0.90, 1.20, 1.10, 0.95], 0.02, "inconclusive"),
+        ([0.90, 0.91, 0.89, 0.90], 0.15, "inconclusive"),
+    ],
+)
+def test_judge(ratios: list[float], noise: float, expected: str) -> None:
+    assert update_bench.judge(ratios, noise) == expected
+
+
+def results(**throughput: list[float]) -> dict[str, list[update_bench.Block]]:
+    return {
+        name.replace("_", "-"): [update_bench.Block([1e3 / x], x, ("", "")) for x in values]
+        for name, values in throughput.items()
+    }
+
+
+def test_ratios_belong_to_their_round() -> None:
+    # The machine becomes slower by half, and the variant is always 25% faster.
+    found = update_bench.summarize(
+        results(baseline=[4, 3, 2], baseline_again=[4.04, 3, 2], split=[5, 3.75, 2.5]),
+        {"baseline": PASSED, "split": PASSED},
+        reasons=[],
+    )
+    assert found["noise"] == pytest.approx(0.04 / 4.04)
+    split = found["variants"]["split"]
+    assert split["ratio"] == pytest.approx({"median": 0.8, "low": 0.8, "high": 0.8})
+    assert split["verdict"] == "faster"
+    assert found["variants"]["baseline-again"]["status"] == "measured"
+
+
+def test_only_checked_and_suitable_times_have_a_verdict() -> None:
+    times = results(baseline=[4, 4], baseline_again=[4, 4], split=[5, 5])
+    wrong = update_checks.Check(("gradients: error",))
+    found = update_bench.summarize(times, {"baseline": PASSED, "split": wrong}, reasons=[])
+    assert found["variants"]["split"]["status"] == "rejected"
+    assert found["variants"]["split"]["verdict"] is None
+    # If the learner itself is wrong on a device, nothing there means anything.
+    found = update_bench.summarize(times, {"baseline": wrong, "split": PASSED}, reasons=[])
+    assert {one["status"] for one in found["variants"].values()} == {"rejected"}
+    found = update_bench.summarize(
+        times, {"baseline": PASSED, "split": PASSED}, reasons=["a quick run"]
+    )
+    assert found["variants"]["split"]["status"] == "measured"
+    assert found["variants"]["split"]["verdict"] is None
+
+
+# Parts
+
+
+@pytest.mark.usefixtures("one_thread")
+def test_the_parts_of_a_step_are_a_step(batches: list[ChessTransitions]) -> None:
+    state = update_fixtures.start_state("free")
+    one, two = (update_fixtures.fresh_learner(state, "free", CPU) for _ in range(2))
+    gradients = update_checks.observe(
+        update_variants.VARIANTS["baseline"], one, state, batches[0]
+    ).gradients
+    update_fixtures.reset(one, state)
+    one.apply_gradients(gradients)
+    parts = update_bench.optimizer_parts(two, gradients)
+    assert tuple(parts) == update_bench.STEP_PARTS
+    for part in parts.values():
+        part()
+    left, right = one.capture(), two
+    right._discard()
+    right.updates += 1
+    assert differences(left, right.capture()) == []
+
+
+# The program
+
+
+def run(
+    monkeypatch: pytest.MonkeyPatch, path: Path, *arguments: str, size: Any = TINY
+) -> tuple[int, dict[str, Any]]:
+    monkeypatch.setattr(update_bench, "QUICK", size)
+    monkeypatch.setattr(sys, "argv", ["update_bench.py", *arguments, "--json", str(path)])
+    try:
+        update_bench.main()
+    except SystemExit as end:
+        return int(end.code or 0), json.loads(path.read_text())
+    return 0, json.loads(path.read_text())
+
+
+def test_the_program_measures_and_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    suites = ("updates", "rows", "attention", "optimizer")
+    code, found = run(
+        monkeypatch, tmp_path / "a.json", "--quick", "--label", "try", "--suite", *suites
+    )
+    assert code == 0
+    assert found["failures"] == []
+    assert (found["format"], found["version"]) == ("rinchess-update-bench", 1)
+    assert (found["mode"], found["label"], found["network"]) == ("quick", "try", "free")
+    assert not found["suitability"]["is_suitable"]
+    assert any("quick" in reason for reason in found["suitability"]["reasons"])
+    assert "not suitable for decisions" in capsys.readouterr().out
+
+    assert found["checks"].keys() == update_variants.VARIANTS.keys()
+    for check in found["checks"].values():
+        assert check["status"] == "passed"
+        assert check["errors"].keys() == set(update_checks.KINDS)
+        assert {"absolute", "normalized", "limit"} <= check["errors"]["gradients"].keys()
+        assert check["flips"]["unexplained"] == 0
+
+    assert {name for name, one in found["suites"].items() if one["status"] == "measured"} == set(
+        suites
+    )
+    for name in ("shapes", "memory"):
+        assert found["suites"][name] == {"status": "not run", "reason": "not asked for"}
+    updates = found["suites"]["updates"]
+    assert updates["variants"].keys() == {*update_variants.VARIANTS, "baseline-again"}
+    for one in updates["variants"].values():
+        assert [len(times) for times in one["latency_ms"]] == [2, 2]
+        assert len(one["throughput_per_s"]) == 2
+        assert one["verdict"] is None
+        assert set(one["start_digests"]) == {found["fixture"]["state_digest"]}
+    assert [row["rows"] for row in found["suites"]["rows"]["sizes"]] == [2, 4]
+    assert tuple(found["suites"]["rows"]["sizes"][0]["parts"]) == update_bench.ROW_PARTS
+    assert "isolated" in found["suites"]["rows"]["note"]
+    assert tuple(found["suites"]["optimizer"]["parts"]) == update_bench.STEP_PARTS
+
+
+def test_a_wrong_device_is_measured_but_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wrong = update_checks.Check(("values: error 1.0e+00 above 1.0e-06",))
+    monkeypatch.setattr(
+        update_bench, "verify", lambda variants, *_: {one.name: wrong for one in variants}
+    )
+    monkeypatch.setattr(update_bench, "ignores_bias", lambda _: True)
+    code, found = run(monkeypatch, tmp_path / "a.json", "--quick", "--suite", "optimizer")
+    assert code == 1
+    assert found["host"]["has_bias_defect"]
+    assert found["suites"]["optimizer"]["status"] == "rejected"
+    assert "baseline" in found["suites"]["optimizer"]["reason"]
+    assert found["suites"]["optimizer"]["parts"]
+    assert any("defect" in reason for reason in found["suitability"]["reasons"])
+    assert any("baseline" in failure for failure in found["failures"])
+
+
+def test_a_missing_device_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(update_bench, "available_devices", lambda: [CPU])
+    code, found = run(monkeypatch, tmp_path / "a.json", "--quick", "--device", "mps")
+    assert code == 1
+    assert found["failures"] == ["there is no device mps"]
+    assert {one["status"] for one in found["suites"].values()} == {"not run"}
+
+
+def test_a_broken_suite_does_not_stop_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_: object) -> None:
+        raise RuntimeError("MPS backend out of memory")
+
+    monkeypatch.setitem(update_bench.SUITES, "attention", broken)
+    monkeypatch.setattr(
+        update_bench, "verify", lambda variants, *_: {one.name: PASSED for one in variants}
+    )
+    code, found = run(
+        monkeypatch, tmp_path / "a.json", "--quick", "--suite", "attention", "optimizer"
+    )
+    assert code == 1
+    assert found["suites"]["attention"]["status"] == "failed"
+    assert "out of memory" in found["suites"]["attention"]["reason"]
+    assert found["suites"]["optimizer"]["status"] == "measured"
+    assert any("attention" in failure for failure in found["failures"])
+
+
+@pytest.mark.parametrize(
+    "arguments", [[], ["--quick", "--full"], ["--quick", "--network", "softmax"]]
+)
+def test_wrong_usage(arguments: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["update_bench.py", *arguments])
+    with pytest.raises(SystemExit) as end:
+        update_bench.main()
+    assert end.value.code == 2
