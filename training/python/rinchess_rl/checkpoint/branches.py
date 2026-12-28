@@ -187,7 +187,7 @@ def recover(source: Path, target: Path, selector: str, reason: str, **options: A
             receipt["overrides"],
         )
     with RunStore.create(target, identity, **options) as store:
-        return store.publish(
+        return store._publish(
             kind="recovery",
             event_id=f"{store.branch}/recovery",
             content={"receipt": receipt, "results": results, **content},
@@ -455,7 +455,7 @@ def fork(
         draft = checked_draft(new_id("s", commit.completed), child, None)
     identity = identity_document(changed, "fork", receipt=receipt, evaluation=evaluation)
     with RunStore.create(target, identity, **options) as store:
-        return store.publish(
+        return store._publish(
             kind="fork",
             event_id=f"{store.branch}/fork",
             content={"receipt": copy.deepcopy(receipt), **content},

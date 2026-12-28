@@ -146,7 +146,7 @@ def smoke(
                 sizes = component_bytes(draft)
                 times.time(
                     "publish: everything",
-                    store.publish,
+                    store._publish,
                     kind="generation" if number else "new",
                     event_id=str(number),
                     content={"report": {"document": "{}"}},

@@ -143,7 +143,9 @@ nothing changes and the pair stays pending:
 - that there is one game for each color, and that both have legal moves and the end that the rules say,
 - that the numbers about the drawn plies are possible.
 
-A store that was opened without `ManagedRun` takes no results of an evaluated run. `resume` checks the results of
+A store that was opened without `ManagedRun` takes no results of an evaluated run. No public name of
+`rinchess_rl.checkpoint` publishes a result without this check. Names with an underscore can, and are not for
+use from outside. `resume` checks the results of
 the present boundary once more, so nobody trains on from a wrong one. If it finds one, `recover` can go back to
 an earlier boundary.
 
@@ -322,7 +324,7 @@ history has 17,800 commits with 211 MiB, which `resume` reads in about 4 s.
 
 ## Limits
 
-- Physical Macs and CUDA are untested here.
+- The checks passed on a physical Apple M5 with 16 GB, as the owner of the repository reported. CUDA is untested.
 - One round has few games. Their number is a proposal, like T.
 - Each commit repeats the names of all pairs that remain. A major round writes 6.5 MiB of them.
 - There are no outside opponents. That is a later phase.

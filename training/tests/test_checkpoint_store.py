@@ -61,7 +61,7 @@ def advance(run: RunStore, completed: int | None = None, control: Control | None
     """Publish another boundary, with an export where one is due."""
     if not run.history:
         first = bundle("s", completed or 0)
-        return run.publish(
+        return run._publish(
             kind="new",
             event_id="b/new",
             content={},
@@ -70,7 +70,7 @@ def advance(run: RunStore, completed: int | None = None, control: Control | None
             snapshot=first,
         ).commit
     count = run.head.completed + 1
-    published = run.publish(
+    published = run._publish(
         kind="generation",
         event_id=f"b/generation/{count - 1}",
         content={"report": {"document": json.dumps({"generation": count - 1})}},
@@ -198,7 +198,7 @@ def test_a_failure_afterwards_is_only_a_warning(
 
     with monkeypatch.context() as patched:
         patched.setattr(shutil, "rmtree", refuse)
-        published = run.publish(
+        published = run._publish(
             kind="generation",
             event_id="b/generation/3",
             content={"report": {"document": "{}"}},
@@ -217,7 +217,7 @@ def test_a_failure_afterwards_is_only_a_warning(
 
 def test_the_same_step_is_never_published_twice(tmp_path: Path) -> None:
     with new(tmp_path / "a", 1) as run, pytest.raises(ControlError, match="already published"):
-        run.publish(
+        run._publish(
             kind="generation", event_id="b/generation/0", content={}, control=Control(), completed=2
         )
 
@@ -280,7 +280,7 @@ def test_a_reader_keeps_what_it_reads(tmp_path: Path) -> None:
         reader = RunStore.read(tmp_path / "a")
         with pytest.raises(StateError, match="opened for reading"):
             advance(reader)
-        published = run.publish(
+        published = run._publish(
             kind="generation",
             event_id="b/generation/2",
             content={"report": {"document": "{}"}},
@@ -374,7 +374,7 @@ def test_nothing_unknown_is_removed(tmp_path: Path) -> None:
         (tmp_path / "a" / "staging" / "mine").mkdir()
         damaged = run.history[0].snapshot.id
         (place / damaged / "manifest.json").write_bytes(b"{}")
-        published = run.publish(
+        published = run._publish(
             kind="generation",
             event_id="b/generation/2",
             content={"report": {"document": "{}"}},
@@ -549,7 +549,7 @@ def with_work(directory: Path, count: int = 3) -> tuple[RunStore, list[Fixture]]
     run = new(directory, 1)
     draft = bundle("s", 2)
     work = [Fixture(draft.id, "fake/1", str(number)) for number in range(count)]
-    run.publish(
+    run._publish(
         kind="generation",
         event_id="b/generation/1",
         content={"report": {"document": "{}"}},
@@ -628,7 +628,7 @@ def test_fixtures_that_look_alike_are_different(
     run = new(tmp_path / "a", 1)
     draft = bundle("s", 2)
     work = [Fixture(draft.id, *one) for one in names]
-    run.publish(
+    run._publish(
         kind="generation",
         event_id="b/generation/1",
         content={"report": {"document": "{}"}},

@@ -621,7 +621,7 @@ def test_a_result_of_other_weights_is_noticed(copy: Any) -> None:
         moved = replace(wrong, pairing=pairing, snapshot=fixture.snapshot, sides=(one, two))
         with pytest.raises(StateError, match="another export"):
             run.record_result(fixture, moved.to_document())
-        run.store.admit = lambda *_: None
+        run.store._admit = lambda *_: None
         run.record_result(fixture, moved.to_document())
         run.evaluate()
         place = run.store.directory

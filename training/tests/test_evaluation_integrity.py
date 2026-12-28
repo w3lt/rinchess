@@ -215,8 +215,8 @@ def test_random_damage_only_raises_state_errors(place: Path, documents: Document
             is_claim = type(where) is list and len(where) == 3 and type(old) is not dict
             try:
                 if is_claim:  # What a network said about its opening can only be possible or not.
-                    assert run.store.admit is not None
-                    run.store.admit(fixture_of(run, name), wrong)
+                    assert run.store._admit is not None
+                    run.store._admit(fixture_of(run, name), wrong)
                     continue
                 run.record_result(fixture_of(run, name), wrong)
             except StateError:
@@ -233,10 +233,58 @@ def test_a_store_without_the_check_takes_no_results(place: Path, documents: Docu
         assert len(store.head.control.pending) == 2
 
 
+PUBLIC = {
+    # Opening and closing
+    "create", "open", "read", "close",
+    # Looking
+    "branch", "event", "export", "exported", "head", "history", "leftovers", "require_space",
+    "require_writer", "results", "retained", "snapshot", "stored_results", "with_content",
+    # Results, which are checked, and decisions, which leave the pending work as it is
+    "record_result", "stop", "clear_stop", "pin",
+    # Afterwards
+    "prune", "tidy", "write_summary",
+}  # fmt: skip
+"""What a store offers to everybody. Whatever is added must not publish an unchecked result."""
+
+
+def test_only_checked_results_can_be_published_by_the_public_interface() -> None:
+    assert {name for name in vars(RunStore) if not name.startswith("_")} == PUBLIC
+
+
+def test_the_check_cannot_be_replaced_from_outside(place: Path) -> None:
+    """An attribute without an underscore neither shows the check nor turns it off."""
+    with ManagedRun.resume(place, **OPTIONS) as run:
+        assert not hasattr(run.store, "admit")
+        vars(run.store)["admit"] = lambda *_: None
+        head = run.store.head
+        for record in (run.record_result, run.store.record_result):
+            with pytest.raises(StateError):
+                record(fixture_of(run), {"score": 1})
+        assert run.store.head == head
+
+
+def test_decisions_leave_the_pending_pairs(place: Path) -> None:
+    """The other public ways to publish something remove no work of an evaluated run."""
+    with ManagedRun.resume(place, **OPTIONS) as run:
+        store, pending = run.store, run.control.pending
+        name = store.head.snapshot.id
+        decisions: tuple[Callable[[], object], ...] = (
+            lambda: store.pin(name, "keep it"),
+            lambda: store.stop("a pause"),
+            lambda: store.clear_stop("go on"),
+            lambda: store.pin(name, None),
+        )
+        for decide in decisions:
+            decide()
+            assert store.head.control.pending == pending
+    with ManagedRun.resume(place, **OPTIONS) as run:
+        assert run.control.pending == pending
+
+
 def forced(place: Path, content: Any) -> None:
     """Publish a result without any check, as an earlier revision did."""
     with ManagedRun.resume(place, **OPTIONS) as run:
-        run.store.admit = lambda *_: None
+        run.store._admit = lambda *_: None
         run.record_result(fixture_of(run), content)
 
 
@@ -263,7 +311,7 @@ def test_work_that_vanished_ends_the_training(place: Path) -> None:
     """Pending pairs that were removed without any result."""
     with ManagedRun.resume(place, **OPTIONS) as run:
         control = replace(run.control, pending=run.control.pending[:1])
-        run.store.publish(kind="stop", event_id="x", content={}, control=control)
+        run.store._publish(kind="stop", event_id="x", content={}, control=control)
     with pytest.raises(StateError, match="not those of the plan"):
         ManagedRun.resume(place, **OPTIONS)
 

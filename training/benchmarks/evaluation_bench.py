@@ -99,7 +99,7 @@ def whole_round(place: Path) -> dict[str, Any]:
     with RunStore.create(place / "store", identity) as store:
         begin = time.perf_counter()
         control = Control().scheduled(tuple(fixtures.values()))
-        store.publish(
+        store._publish(
             kind="new",
             event_id="0",
             content={},

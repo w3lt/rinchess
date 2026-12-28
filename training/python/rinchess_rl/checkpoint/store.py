@@ -153,7 +153,7 @@ class RunStore:
         self._is_writer = is_writer
         self._step = step
         """Called with a name after each step of a publication. Tests fail or end here."""
-        self.admit: Callable[[Fixture, Any], object] | None = None
+        self._admit: Callable[[Fixture, Any], object] | None = None
         """Raises ``StateError`` for a result that is wrong. Only an evaluated run needs it."""
         self._problem: str | None = None
         self._results = self._known_results()
@@ -339,7 +339,7 @@ class RunStore:
 
     # Publishing
 
-    def publish(
+    def _publish(
         self,
         *,
         kind: str,
@@ -353,7 +353,10 @@ class RunStore:
         fixture: Fixture | None = None,
         result: str | None = None,
     ) -> Published:
-        """Publish one step completely or not at all.
+        """Publish one step completely or not at all, without asking whether it is right.
+
+        Only for this package, which checks first. All others use ``ManagedRun``, or
+        ``record_result`` and the decisions below.
 
         ``carried`` are exports of a source, which the content has to name.
 
@@ -520,8 +523,8 @@ class RunStore:
         Another one for the same fixture is a ``ConflictError``: what was published first counts,
         whoever tries again.
 
-        In a run with an evaluation, ``admit`` checks the content before anything is published, and
-        without it there are no results. In all others, the content can be anything.
+        In a run with an evaluation, ``ManagedRun`` checks the content before anything is
+        published, and without it there are no results. In all others, the content can be anything.
         """
         self.require_writer()
         # The decision is a part of it: a retry with another one must not be ignored.
@@ -537,13 +540,13 @@ class RunStore:
         if stop is not None:
             control = _stopped(control, stop)
         if "evaluation" in self.identity:
-            if self.admit is None:
+            if self._admit is None:
                 raise StateError("an evaluated run only takes results through ManagedRun")
-            self.admit(fixture, content)
+            self._admit(fixture, content)
         event = {"fixture": fixture.to_record(), "result": content, "stop": stop}
         if telemetry is not None:
             event["telemetry"] = telemetry
-        return self.publish(
+        return self._publish(
             kind="result",
             event_id=result_event(self.branch, fixture),
             content=event,
@@ -582,7 +585,7 @@ class RunStore:
         self.require_writer()
         if not reason:
             raise ControlError("a decision needs a reason")
-        return self.publish(
+        return self._publish(
             kind=kind,
             event_id=f"{self.branch}/{kind}/{self.head.sequence + 1}",
             content={"reason": reason, "control": control.to_record()},

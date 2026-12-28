@@ -184,7 +184,7 @@ class ManagedRun:
             require_possible(self.evaluation, population.config, device.type)
             schedule = self._evaluation_work
             self._checker = ResultChecker(store, population.config, self.evaluation)
-            store.admit = self._admit
+            store._admit = self._admit
         self._environment = environment
         self._schedule = schedule
         self._first_environment = environment()
@@ -396,7 +396,7 @@ class ManagedRun:
             work_of = (self.evaluation, self.config, completed, export.id, self.store.exported())
             if (document := round_document(*work_of)) is not None:
                 content = {**content, ROUND: document}
-        published = self.store.publish(
+        published = self.store._publish(
             kind=kind,
             event_id=event_id or f"{self.store.branch}/{kind}",
             content=content,
