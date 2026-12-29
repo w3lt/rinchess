@@ -20,6 +20,7 @@ from rinchess_rl.population.config import POPULATION_VERSION
 from rinchess_rl.population.manifest import source_versions
 from rinchess_rl.population.policy import SAMPLER_VERSION
 from rinchess_rl.population.variants import VARIANT_VERSION
+from rinchess_rl.precision import describe_gpu, describe_precision
 from rinchess_rl.replay.identity import SCHEMA_VERSION, STREAM_VERSION
 from rinchess_rl.replay.storage import REPLAY_FORMAT
 from rinchess_rl.strict import StateError, table
@@ -70,7 +71,8 @@ def describe_environment(
 ) -> dict[str, Any]:
     """Return everything about this process that can influence numbers, and its source.
 
-    There is no name of a person, a computer, or a directory in it.
+    There is no name of a person, a computer, or a directory in it. An NVIDIA GPU adds which one
+    it is, its driver, and the settings of its precision. Another one is only a note later.
     """
     versions = _source()
     major, minor, *_ = platform.python_version_tuple()
@@ -97,7 +99,15 @@ def describe_environment(
         "package": versions["packages"]["rinchess-rl"],
         "revision": versions["source"]["tested"],
         "is_dirty": versions["source"]["is_dirty"],
+        **_accelerator(device),
     }
+
+
+def _accelerator(device: torch.device) -> dict[str, Any]:
+    """Return what only an NVIDIA GPU has, so that records of other devices stay as they were."""
+    return (describe_gpu(device) or {}) | (
+        describe_precision(device) if device.type == "cuda" else {}
+    )
 
 
 def check_record(value: Any) -> dict[str, Any]:

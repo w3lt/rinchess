@@ -54,6 +54,7 @@ from rinchess_rl.population.telemetry import (
     memory_report,
     synchronizer,
 )
+from rinchess_rl.precision import require_full_precision, use_full_precision
 from rinchess_rl.replay.episodes import PlannedGame, PlannedStart
 from rinchess_rl.replay.identity import GameId
 from rinchess_rl.replay.memory import ReplayMemory
@@ -91,6 +92,8 @@ class Population:
         """Create new networks. ``workers`` and ``probes`` never influence training."""
         self._config = config
         self.device = torch.device(device)
+        if self.device.type == "cuda":
+            use_full_precision()
         self._workers = workers
         self._probes = probes
         self._memory = ReplayMemory(
@@ -305,6 +308,7 @@ class Population:
         require_separate(self._learners)
 
     def _generate(self, before: Boundary, order: Sequence[str]) -> Boundary:
+        require_full_precision(self.device)
         begin = time.perf_counter()
         clock = Clock(synchronizer(self.device))
         generation = before.completed
