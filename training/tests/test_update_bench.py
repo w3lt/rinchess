@@ -1,5 +1,6 @@
 """The benchmark of updates repeats its work, and reports what it measured and what it did not."""
 
+import copy
 import json
 import platform
 import subprocess
@@ -14,6 +15,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+import device_compare  # noqa: E402
 import update_bench  # noqa: E402
 import update_checks  # noqa: E402
 import update_fixtures  # noqa: E402
@@ -80,6 +82,37 @@ def test_fresh_learners_are_equal(network: str) -> None:
     assert differences(one.capture(), two.capture()) == []
     assert one.updates == update_fixtures.STEPS
     assert all(bool(moment.any()) for moment in state.optimizer.second.values())
+
+
+def nudged(state: Any) -> Any:
+    """Move every number of a learner by one unit in the last place, up or down."""
+    found = copy.deepcopy(state)
+    generator = torch.Generator().manual_seed(1)
+    for name, tensor in found.tensors():
+        if not name.startswith("step/"):
+            is_up = torch.rand(tensor.shape, generator=generator) < 0.5
+            ends = (torch.full_like(tensor, end) for end in (torch.inf, -torch.inf))
+            tensor.copy_(torch.where(is_up, *(torch.nextafter(tensor, one) for one in ends)))
+    return found
+
+
+def test_a_sketch_tells_rounding_from_a_change() -> None:
+    state = update_fixtures.start_state("free")
+    sketch = update_fixtures.state_sketch(state)
+    assert sketch == update_fixtures.state_sketch(update_fixtures.start_state("free"))
+    assert set(sketch) == {"online", "target", "step", "exp_avg", "exp_avg_sq"}
+    assert sketch["online"] != sketch["target"]
+
+    rounded = nudged(state)
+    assert update_fixtures.state_digest(rounded) != update_fixtures.state_digest(state)
+    distance = update_fixtures.sketch_difference(sketch, update_fixtures.state_sketch(rounded))
+    assert 0 < distance < device_compare.STATE_LIMIT / 10
+
+    changed = copy.deepcopy(state)
+    changed.online.tensors["network.squares.file.weight"].mul_(1.001)
+    distance = update_fixtures.sketch_difference(sketch, update_fixtures.state_sketch(changed))
+    assert distance > device_compare.STATE_LIMIT
+    assert update_fixtures.sketch_difference(sketch, {}) == float("inf")
 
 
 def test_the_target_network_differs_from_the_online_network() -> None:
@@ -332,6 +365,13 @@ def test_memory_says_what_is_unsupported(batches: list[ChessTransitions], tmp_pa
     assert found["process_peak_resident"] > 0
     assert found["device_peak_allocated"]["status"] == "unsupported"
     assert found["device_reserved_at_end"]["status"] == "unsupported"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs cuda")
+def test_memory_on_cuda_has_a_peak(batches: list[ChessTransitions], tmp_path: Path) -> None:
+    task = child_task(batches[:2], tmp_path, "memory") | {"device": "cuda"}
+    found = update_bench.memory_child(task)
+    assert 0 < found["device_peak_allocated"] <= found["device_peak_reserved"]
 
 
 def test_a_failed_child_is_a_failure(
@@ -682,6 +722,9 @@ def test_a_change_within_the_noise_is_inconclusive() -> None:
         ("host__threads", 10),
         ("host__system", "macOS-26.7"),
         ("host__python", "3.14.0"),
+        ("host__gpu", "NVIDIA L4"),
+        ("host__gpu_driver", "580.82.07"),
+        ("host__cpu", "Intel(R) Xeon(R) CPU @ 2.20GHz"),
         ("fixture__digest", "other"),
         ("fixture__state_digest", "other"),
     ],

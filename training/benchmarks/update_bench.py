@@ -45,6 +45,7 @@ from rinchess_rl.learning.learner import _Buffers
 from rinchess_rl.model import ModelInputs
 from rinchess_rl.population.manifest import source_versions
 from rinchess_rl.population.telemetry import memory_report
+from rinchess_rl.precision import describe_gpu, describe_precision, require_full_precision
 from torch import Tensor, nn
 from torch.nn import functional
 from update_checks import Check, Error, verify
@@ -60,6 +61,7 @@ from update_fixtures import (
     save,
     start_state,
     state_digest,
+    state_sketch,
 )
 from update_variants import VARIANTS, Variant, explicit_attend, installed, plan, reorder, update
 
@@ -248,6 +250,14 @@ def rejection(checks: Mapping[str, Check], name: str) -> str | None:
 # Suites
 
 
+def empty_cache(device: torch.device) -> None:
+    """Give memory that nobody uses back to the driver, on a device that keeps some."""
+    if device.type == "mps":
+        torch.mps.empty_cache()
+    elif device.type == "cuda":
+        torch.cuda.empty_cache()
+
+
 @dataclass(frozen=True, eq=False)
 class Context:
     """What all suites share."""
@@ -291,8 +301,7 @@ def updates(context: Context) -> dict[str, Any]:
         if name in failed:
             learner = context.learner()
             gc.collect()
-            if context.device.type == "mps":
-                torch.mps.empty_cache()
+            empty_cache(context.device)
 
     def once(variant: Variant) -> None:
         with installed(variant, learner):
@@ -551,15 +560,15 @@ def shapes_child(task: Mapping[str, Any]) -> dict[str, Any]:
         seen |= shapes
 
     passes, starts = [], set()
-    has_emptied = device.type == "mps"
+    has_emptied = device.type in ("mps", "cuda")
     with installed(variant, learner):
         for number in range(4):
             reset(learner, state)
             starts.add(state_digest(learner.capture()))
             gc.collect()
             finish(str(device))
-            if number == 3 and has_emptied:
-                torch.mps.empty_cache()
+            if number == 3:
+                empty_cache(device)
             times = []
             for batch in batches:
                 finish(str(device))
@@ -617,6 +626,8 @@ def memory_child(task: Mapping[str, Any]) -> dict[str, Any]:
     batches, state = load(Path(task["path"])), start_state(task["network"])
     learner = fresh_learner(state, task["network"], device)
     before = resident()
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
     with installed(variant, learner):
         for batch in batches:
             update(variant, learner, batch)
@@ -630,6 +641,9 @@ def memory_child(task: Mapping[str, Any]) -> dict[str, Any]:
             "reason": f"PyTorch has no counter of the largest allocation on {device.type}",
         },
     }
+    if device.type == "cuda":
+        found["device_peak_allocated"] = torch.cuda.max_memory_allocated(device)
+        found["device_peak_reserved"] = torch.cuda.max_memory_reserved(device)
     for name in ("device_allocated", "device_reserved"):
         value = memory[name]
         found[f"{name}_at_end"] = (
@@ -818,6 +832,9 @@ def describe_host(device: torch.device, has_defect: bool) -> dict[str, Any]:
         "is_release_build": _native.IS_RELEASE_BUILD,
         "revision": versions["source"]["tested"],
         "is_dirty": versions["source"]["is_dirty"],
+        # Only of an NVIDIA GPU, so that reports of other devices stay as they were.
+        **(describe_gpu(device) or {}),
+        **(describe_precision(device) if device.type == "cuda" else {}),
     }
 
 
@@ -860,6 +877,7 @@ def report(options: argparse.Namespace) -> dict[str, Any]:
     if device.type not in [one.type for one in available_devices()]:
         return stop(f"there is no device {options.device}")
 
+    require_full_precision(device)
     host = describe_host(device, ignores_bias(device))
     reasons = unsuitable(mode, host)
     suitability = {"is_suitable": not reasons, "reasons": reasons}
@@ -876,6 +894,7 @@ def report(options: argparse.Namespace) -> dict[str, Any]:
         "rows": size.rows,
         "digest": digest(batches),
         "state_digest": state_digest(state),
+        "state_sketch": state_sketch(state),
         "pieces_mean": float(sum(one.mean() for one in pieces) / len(pieces)),
         "widest_mean": float(sum(one.max() for one in pieces) / len(pieces)),
         "actions_mean": float(
@@ -952,8 +971,11 @@ CONDITIONS = (
     "host.torch",
     "host.threads",
     "host.is_release_build",
+    "host.gpu",
+    "host.gpu_driver",
+    "host.cpu",
 )
-"""What must be equal in two reports."""
+"""What must be equal in two reports. The last three only exist with an NVIDIA GPU."""
 SAME_WORK = (
     "fixture.seed",
     "fixture.batches",
@@ -970,6 +992,7 @@ def compare(
     """Compare the code of the learner in two reports, usually of two revisions.
 
     Raises ``IncomparableError`` if they differ in anything but the revision and the label.
+    ``device_compare.py`` puts reports of different devices next to each other.
     """
 
     def value(report: Mapping[str, Any], path: str) -> Any:
@@ -1066,7 +1089,9 @@ def main() -> None:
     )
     mode.add_argument("--child", type=json.loads, help=argparse.SUPPRESS)
     parser.add_argument(
-        "--device", choices=["cpu", "mps"], help="needed for --full, otherwise cpu without it"
+        "--device",
+        choices=["cpu", "mps", "cuda"],
+        help="needed for --full, otherwise cpu without it",
     )
     parser.add_argument("--network", default="free", choices=NETWORKS)
     parser.add_argument(
