@@ -451,6 +451,9 @@ class Backups:
             if match is None or int(match[1]) > self._base.sequence:
                 continue
             try:
+                # Google Drive moves files to its trash, where they count until it is emptied. No
+                # receipt names this pack any more, so its content can go first.
+                os.truncate(self.directory / PACKS / name, 0)
                 (self.directory / PACKS / name).unlink()
             except OSError as error:
                 warnings.append(f"{name} cannot be removed: {error}")
