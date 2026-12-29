@@ -39,7 +39,9 @@ uvx maturin@1.17.0 build --release --out dist
 uv pip install --no-deps dist/*.whl
 ```
 
-On Linux, the locked PyTorch is the CPU version.
+On Linux, the locked PyTorch is the CPU version. For an NVIDIA GPU with driver 580 or later, the group
+`cuda` replaces the group `dev`. `examples/cloud_setup.py` installs it, together with everything else, on
+a machine that has neither uv nor Rust.
 
 ## 256 games at once
 
@@ -329,6 +331,7 @@ a game. Their numbers describe the generator.
 ```sh
 uv run --locked python examples/device_check.py                  # all devices found
 uv run --locked python examples/device_check.py --require mps    # fails without MPS
+uv run --locked python examples/numerics_check.py                # FP32, clipping, broken numbers
 uv run --locked pytest tests/test_tensors.py
 ```
 
@@ -390,10 +393,12 @@ uv run --locked python benchmarks/model_bench.py --device mps
 uv run --locked python benchmarks/learner_bench.py --device cpu                # one update
 uv run --locked python benchmarks/update_bench.py --quick                      # ways to compute it
 uv run --locked python benchmarks/replay_bench.py --quick                      # replay
+uv run --locked python benchmarks/generation_bench.py --quick --device mps     # a whole generation
 ```
 
 **All numbers below were measured on a virtual machine**, not on physical hardware.
-[LEARNING.md](LEARNING.md) contains times of an update on a physical Mac. The times of the
+[LEARNING.md](LEARNING.md) contains times of an update on a physical Mac, and [COLAB.md](COLAB.md)
+explains how to compare devices and to estimate costs. The times of the
 replay memory are in [REPLAY.md](REPLAY.md), also from the virtual machine.
 
 The first two take less than a minute each, the last two several minutes; `--only sizes`,
@@ -652,6 +657,7 @@ uv run --locked mypy
 | `configs/` | datasets and opening families for training |
 | `examples/` | random play, exact small games, and the checks of devices |
 | `benchmarks/` | measurements |
+| `notebooks/` | the notebook for Google Colab, see [COLAB.md](COLAB.md) |
 | `tests/` | among others, a comparison with python-chess, which is only used there |
 
 To remove everything that these commands created:
@@ -662,4 +668,5 @@ rm -rf .venv dist datasets python/rinchess_rl/_native*.so .pytest_cache .mypy_ca
 
 Developed and tested on macOS on Apple silicon. An independent review found
 that the test of A6 with K = 1 failed on Linux with PyTorch 2.16.0+cpu, because of rounding. That test
-was changed since and has not been run on Linux again. CUDA is untested.
+was changed since and has not been run on Linux again. CUDA is untested: [COLAB.md](COLAB.md) says how to
+check it, and what to do on Google Colab.
