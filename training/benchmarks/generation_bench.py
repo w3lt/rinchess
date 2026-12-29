@@ -379,7 +379,7 @@ def markdown(found: Mapping[str, Any]) -> str:
         f"Fixed work: {fixed['games']} games with {fixed['plies']:,} plies and {share} "
         f"({fixed['updates']:,}). Revision {host['revision']}"
         f"{' with uncommitted changes' if host['is_dirty'] else ''}, PyTorch {host['torch']}, "
-        f"driver {host.get('gpu_driver')}, FP32.",
+        f"{'driver ' + str(host['gpu_driver']) + ', ' if 'gpu_driver' in host else ''}FP32.",
         "",
         "| part | s |",
         "|---|---:|",
