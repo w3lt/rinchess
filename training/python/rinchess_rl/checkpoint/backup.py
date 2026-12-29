@@ -19,7 +19,9 @@ lock, on renaming, or on the order in which files arrive:
 
 What was written is read back at once. That finds a full or a broken storage, but Google Drive can
 answer from its cache on the same machine before anything was uploaded. So only ``restore`` on
-another machine shows what really arrived.
+another machine shows what really arrived. If one pack never did, all later backups lack it, and
+the session that made them cannot know. So the last backup that was restored is **proven**, and it
+stays, whatever comes after it, until a later one was restored.
 """
 
 import gzip
@@ -80,6 +82,11 @@ class Pack:
         if not _PACK.fullmatch(self.name) or not _DIGEST.fullmatch(self.sha256) or self.bytes < 0:
             raise StateError(f"{self.name!r} is no pack"[:200])
 
+    @property
+    def sequence(self) -> int:
+        """The number of the commit for whose backup this was written."""
+        return int(self.name[1:9])
+
 
 @dataclass(frozen=True, slots=True)
 class Receipt:
@@ -103,6 +110,8 @@ class Receipt:
     """The names of the commits that earlier backups of this history ended with."""
     superseded: tuple[str, ...]
     """Receipts that somebody has decided against, or that were damaged."""
+    proven: str | None
+    """The last receipt from which a run was restored. It is not removed."""
     created: str
     about: Mapping[str, Any] = field(default_factory=dict)
     """With what the run was made, for people."""
@@ -136,6 +145,7 @@ class Receipt:
             "reports": dict(self.reports),
             "ancestors": list(self.ancestors),
             "superseded": list(self.superseded),
+            "proven": self.proven,
             "created": self.created,
             "about": dict(self.about),
         }
@@ -155,6 +165,7 @@ class Receipt:
             **dict.fromkeys(("version", "sequence", "completed"), int),
             **dict.fromkeys(("packs", "exports", "ancestors", "superseded"), list),
             **dict.fromkeys(("head", "reports", "about"), dict),
+            proven=(str, type(None)),
         )
         versions(found, label, format=FORMAT, version=VERSION)
         packs = tuple(
@@ -175,7 +186,7 @@ class Receipt:
         )
 
 
-_PLAIN = ("id", "run", "branch", "identity", "sequence", "completed", "created")
+_PLAIN = ("id", "run", "branch", "identity", "sequence", "completed", "proven", "created")
 _NAMES = ("exports", "ancestors", "superseded")
 
 
@@ -210,6 +221,7 @@ class Backups:
         self._base: Receipt | None = None
         """What the next backup adds to: verified, and a part of the history of the run."""
         self._superseded: set[str] = set()
+        self._proven: str | None = None
 
     # Looking
 
@@ -283,7 +295,7 @@ class Backups:
                     f"history of {store.directory}, which has C = {store.head.completed}. Move "
                     "that directory away to restore the backup, or use another place for backups"
                 )
-            self._base = receipt
+            self._base, self._proven = receipt, receipt.proven
             break
         self._superseded |= {*skipped, *(self._base.superseded if self._base else ())}
         return skipped
@@ -371,6 +383,7 @@ class Backups:
             reports={**(base.reports if base else {}), **reports},
             ancestors=ancestors,
             superseded=tuple(sorted(self._superseded)),
+            proven=self._proven,
             created=datetime.now(UTC).isoformat(timespec="seconds"),
             about=about,
         )
@@ -426,7 +439,7 @@ class Backups:
         return pack
 
     def _prune(self, store: RunStore) -> tuple[str, ...]:
-        """Remove what the latest backups do not need. Failures are warnings.
+        """Remove what the latest backups and the proven one do not need. Failures are warnings.
 
         A backup that somebody has decided against stays until ``KEEP`` later ones exist.
         """
@@ -435,7 +448,7 @@ class Backups:
         receipts, _ = self.scan()
         own = [one for one in receipts if self._base.follows(one)]
         kept, old = own[:KEEP], own[KEEP:]
-        doomed = {one.id for one in old}
+        doomed = {one.id for one in old} - {self._proven}
         if len(kept) == KEEP:
             doomed |= set(kept[-1].superseded)
         for name in sorted(doomed):
@@ -502,6 +515,7 @@ class Backups:
                 os.rename(place, target)
                 sync_directory(target.parent)
                 self._base, self._superseded = receipt, {*skipped, *receipt.superseded}
+                self._proven = receipt.id
                 return Restored(receipt, skipped)
         finally:
             shutil.rmtree(staged, ignore_errors=True)

@@ -232,7 +232,9 @@ generation, see [COLAB.md](COLAB.md).
 Every file has a new name and is read back. The receipt is written last, so an interrupted backup does
 not exist, and the one before is as it was. `restore` reads the newest backup completely, builds the run
 in another directory, checks the history and all bundles, and only then gives it its name. If anything is
-wrong, it says so and takes the backup before. The latest three can be restored. A restored run has the
+wrong, it says so and takes the backup before. The latest three can be restored, and the last one from
+which a run was restored. That one is proven: storage that uploads later can lose a pack without telling
+the session that wrote it, and then all backups after it are lost too. A restored run has the
 same files as the original, apart from `generations.jsonl`, which `resume` makes again.
 
 Nothing chooses between two histories: if two sessions continued one run, `restore` needs the name of a

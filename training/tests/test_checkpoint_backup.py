@@ -205,6 +205,43 @@ def test_the_number_of_backups_is_limited(runs: dict[int, Path], tmp_path: Path)
         assert files_of(target) == files_of(runs[receipt.completed])
 
 
+def test_a_proven_backup_stays_until_a_later_one_is_proven(
+    runs: dict[int, Path], tmp_path: Path
+) -> None:
+    """One pack never arrives, and the session that wrote it cannot see that."""
+    place = tmp_path / "backups"
+    saved(runs[0], place)
+    session = Backups(place)
+    proven = session.restore(tmp_path / "again").receipt.id
+    lost = ""
+    for completed in range(1, LAST + 1):
+        with RunStore.open(runs[completed], reserve=0) as store:
+            done = session.save(store)
+        assert done is not None
+        assert done.receipt.proven == proven
+        lost = lost or next(pack.name for pack in done.receipt.packs if pack.sequence > 0)
+    receipts = Backups(place).scan()[0]
+    assert [one.completed for one in receipts] == [LAST, LAST - 1, LAST - 2, 0]
+    # Another session on the same machine does not forget it.
+    with RunStore.open(runs[LAST], reserve=0) as store:
+        again = Backups(place)
+        again.attach(store)
+        assert again._proven == proven
+
+    copy = tmp_path / "copy"
+    shutil.copytree(place, copy)
+    (copy / "packs" / lost).unlink()
+    found = Backups(copy).restore(tmp_path / "rescued")
+    assert (found.receipt.id, len(found.skipped)) == (proven, 3)
+
+    session = Backups(place)
+    assert session.restore(tmp_path / "later").receipt.completed == LAST
+    with ManagedRun.resume(tmp_path / "later", **OPTIONS) as run:
+        run.run_generation()
+        session.save(run.store)
+    assert proven not in {one.id for one in Backups(place).scan()[0]}
+
+
 def test_nothing_is_overwritten(runs: dict[int, Path], tmp_path: Path) -> None:
     place = tmp_path / "backups"
     before: dict[str, bytes] = {}

@@ -103,7 +103,8 @@ difference.
 | `UNITS_PER_HOUR`, `MAX_UNITS` | the rate, and the most that this session may cost | |
 
 Begin with `MORE_GENERATIONS` = 2, look at the backups with `status`, disconnect the runtime, and
-`resume` on a new one. This costs little and shows that a real disconnection loses nothing.
+`resume` on a new one. This costs little, and it shows that Drive really has the backups. Such a proven
+backup is kept until a later one was restored, so **do not skip this step**.
 
 What ends a session is in [`cloud_run.py`](examples/cloud_run.py): the target, `MORE_GENERATIONS`,
 `SESSION_HOURS`, or `MAX_UNITS`, whichever comes first. Time counts from the first cell on this runtime. The
@@ -146,7 +147,8 @@ disappears right after a backup can also lose that backup. Then `resume` uses th
 
 A run needs a local disk, because of its locks and its renames, so it is never on Drive. Drive gets
 [backups](CHECKPOINTS.md#backups): one snapshot of 115 MiB at G10 to 190 MiB at G100 after each generation, and a
-small pack with everything else, which stays. Three backups can be restored. At G200, expect about 2 GiB.
+small pack with everything else, which stays. The latest three can be restored, and
+the last one that a runtime was restored from. At G200, expect about 2 to 3 GiB.
 
 - **The trash counts.** Drive moves removed files to its trash. Their content is emptied first, but
   whether Drive really counts them as empty is unknown. Look at the used storage after the first
