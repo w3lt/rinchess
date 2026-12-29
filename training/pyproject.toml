@@ -85,6 +85,7 @@ ignore = ["D105", "D107", "D203", "D213"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["D103"]
+"notebooks/*" = ["D103", "E501"]  # A form needs its choices on one line.
 
 [tool.mypy]
 files = ["python", "tests", "examples", "benchmarks"]

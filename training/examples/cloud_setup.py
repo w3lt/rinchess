@@ -199,13 +199,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    parser.add_argument("--gpu", default="", help="end unless this is a part of its name")
     parser.add_argument("--check", action="store_true", help="install nothing")
     options = parser.parse_args()
     gpu, free = query_gpu(), shutil.disk_usage(TRAINING).free
     if gpu is not None:
         memory = int(gpu["memory.total"]) / 1024
         say(f"{gpu['name']}, {memory:.0f} GiB, driver {gpu['driver_version']}")
-    if found := problems(gpu, platform.system(), platform.machine(), free):
+    found = problems(gpu, platform.system(), platform.machine(), free)
+    if gpu is not None and options.gpu.lower() not in gpu["name"].lower():
+        found.append(
+            f"it has a {gpu['name']}, and you asked for {options.gpu}: choose it in Runtime > "
+            "Change runtime type, or disconnect this runtime so that it costs nothing"
+        )
+    if found:
         raise SystemExit(
             "\n".join(["this machine cannot be used:", *(f"- {one}" for one in found)])
         )
