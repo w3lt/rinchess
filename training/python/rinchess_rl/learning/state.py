@@ -261,6 +261,15 @@ def restore_optimizer(optimizer: torch.optim.Optimizer, state: OptimizerState) -
     optimizer.load_state_dict({"state": numbered, "param_groups": groups})
 
 
+def state_hash(state: LearnerState) -> str:
+    """Return a hash of the number of updates, and of the name and all bits of every tensor."""
+    found = hashlib.sha256(f"{state.updates}".encode())
+    for name, tensor in state.tensors():
+        found.update(f" {name} {tensor.dtype} {tuple(tensor.shape)} ".encode())
+        found.update(tensor_bytes(tensor))
+    return found.hexdigest()
+
+
 def differences(one: LearnerState, two: LearnerState) -> list[str]:
     """Return the names of everything in which two states differ in any bit."""
     found = []

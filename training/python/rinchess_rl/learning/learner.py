@@ -270,6 +270,27 @@ class Learner[Inputs]:
             raise StateError("only a new learner can be restored")
         if type(state.updates) is not int or state.updates < 0:
             raise StateError(f"there cannot be {state.updates!r} updates")
+        self._load(state)
+
+    def advance(self, state: LearnerState, updates: int) -> None:
+        """Take over the state that a copy of this learner reached with so many more updates.
+
+        Both networks stay the same objects, so whoever refers to one sees its new numbers. Raises
+        ``StateError`` before anything changes if the state does not fit. If the copy itself
+        fails, the learner stays invalid.
+        """
+        self._require_valid()
+        if self._pending is not None:
+            raise StateError("there are gradients that were not applied")
+        if type(updates) is not int or updates < 1:
+            raise StateError(f"there cannot be {updates!r} more updates")
+        if type(state.updates) is not int or state.updates != self.updates + updates:
+            raise StateError(
+                f"the state has {state.updates!r} updates, not {self.updates} and {updates} more"
+            )
+        self._load(state)
+
+    def _load(self, state: LearnerState) -> None:
         # Agents do not show their tensors while they are blocked, so this comes first.
         online = check_network(self._online, state.online, "online network")
         target = check_network(self._target, state.target, "target network")
