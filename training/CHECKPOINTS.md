@@ -46,6 +46,9 @@ again.
 - **On the CPU in the strict profile**, everything that follows is equal in every bit too. The
   profile is one thread of PyTorch, one worker, and deterministic operations. A run created with
   `is_strict=True` (`--strict`) refuses to go on without it, or with another version or processor.
+- **How many agents learn at the same time** (`learners`, `--learners`) is no property of a run. Every
+  `resume` can choose another number, and if it is more than 1, a snapshot says so. The strict profile
+  needs 1.
 - **On `mps` and `cuda`, later numbers can differ in the last bits**, and then grow apart. That is
   not caused by storing: a learner there does not even repeat its own gradients.
 - Nothing is promised between different devices, versions, or numbers of threads.

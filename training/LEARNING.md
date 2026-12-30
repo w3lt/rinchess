@@ -327,16 +327,29 @@ reduces the influence of heat but does not remove it.
 
 ## Several learners at once
 
-Training updates one agent after the other. `benchmarks/parallel_bench.py` measures what it would be
-worth to do that at the same time, with one process for each learner:
+Training updates one agent after the other, unless `--learners` of `examples/checkpoint_run.py` says how
+many should learn at the same time. [POPULATION.md](POPULATION.md#several-learners-at-the-same-time)
+explains how. `benchmarks/parallel_bench.py` measures only the updates, with one process for each learner:
 
 ```sh
 uv run --locked python benchmarks/parallel_bench.py --device mps --json results/parallel.json
 ```
 
 `2g+4c` means two processes on the GPU and four on the CPU, and `today` is what training does now.
-Layouts that need too much memory or too many cores are skipped. Training itself does not use any of
-this yet, and the minutes for all eight agents are a projection.
+Layouts that need too much memory or too many cores are skipped. The minutes for all eight agents are a
+projection.
+
+On a physical Mac with an M4 Pro, 12 cores, and 24 GB, PyTorch 2.16.0, one run of 20 s for each number,
+before the check for finite numbers was joined:
+
+| Processes on the GPU | 1 | 2 | 3 | 4 | 5 | 6 | 8 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| updates/s of all | 3.18 | 4.83 | 5.44 | 5.74 | 5.80 | 5.95 | 5.95 |
+| resident memory of all, MiB | 613 | 1,042 | 1,564 | 2,152 | 2,621 | 3,192 | 4,202 |
+
+What training does now was measured before and after them, with 3.06 and 3.26, so a few percent mean nothing.
+Eight agents need two rounds with 4 to 7 processes. `benchmarks/generation_bench.py --learners` measures
+whole generations, and **those have not been measured on a physical Mac yet**.
 
 ## Limits
 

@@ -1,8 +1,8 @@
 # One look for numbers that are not finite
 
-Status: proposed. The owner agreed to do this first and apart from
-[parallel learning](2026-12-30-parallel-learning-design.md). **Nothing is implemented yet**, and this
-text waits for the owner's approval.
+Status: approved. The owner agreed to do this first and apart from
+[parallel learning](2026-12-30-parallel-learning-design.md), approved it, and it is implemented. **The
+measurements that decide are still missing.**
 
 ## Why
 

@@ -1,7 +1,7 @@
 # Several agents learn at the same time
 
-Status: amended after the review of 2026-12-30. The owner agreed to the amendments. **Nothing is
-implemented yet**, and this text waits for the owner's approval.
+Status: amended after the review of 2026-12-30, approved by the owner, and implemented. **The
+measurements that decide are still missing.**
 
 ## Why
 
@@ -99,7 +99,7 @@ expected number of updates ahead, and does what `restore` does: check everything
 the same tensors, set the optimizer and the counter, release, and compare every bit. Both share their
 code. If it fails in between, the learner stays invalid, and with it the generation.
 
-States travel as joined arrays, about 10.6 MiB for each agent.
+States travel as one plain array for each tensor, about 10.6 MiB for each agent.
 
 ### Processes
 
@@ -107,7 +107,8 @@ States travel as joined arrays, about 10.6 MiB for each agent.
   sent a large result, reading the queue hung in spite of its timeout.
 - Each side closes the end of the pipe that it does not use. Otherwise a death is not noticed.
 - The main process waits for pipes and for the end of processes together.
-- Each process computes with one thread, also when it rebuilds and encodes batches.
+- Each process computes with one thread, also when it rebuilds batches. Only the attacks between
+  pieces use up to four, for 0.1 ms of each update.
 - Ctrl-C reaches only the main process. It is blocked while processes start, so that they inherit
   this, and it is handled right afterwards.
 - A process ends by itself when the main process is gone. It looks between two updates, and a waiting

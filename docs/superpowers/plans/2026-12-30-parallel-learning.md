@@ -41,16 +41,16 @@ that reaches it from the programs. With one learner, the code of today runs.
 **Files:** Modify `python/rinchess_rl/learning/learner.py` (`_require_finite_state`). Test
 `tests/test_learning_learner.py`.
 
-- [ ] Write `test_every_broken_number_after_the_step_is_noticed`: for each of NaN, +inf, −inf, and for
+- [x] Write `test_every_broken_number_after_the_step_is_noticed`: for each of NaN, +inf, −inf, and for
   each tensor (every trainable parameter; `step`, `exp_avg`, `exp_avg_sq` of each), break the last number
   of only that tensor and expect `NonfiniteError` from `_require_finite_state`, and
   `LearnerInvalidError` from `online` afterwards. Also
   `test_the_largest_numbers_are_finite`: every tensor filled with the largest FP32 passes.
-- [ ] Run them on the code of today. They must pass there too, since no meaning changes.
-- [ ] Group the tensors by `(device, dtype)`, and check `torch.cat` of each group once. Same reason,
+- [x] Run them on the code of today. They must pass there too, since no meaning changes.
+- [x] Group the tensors by `(device, dtype)`, and check `torch.cat` of each group once. Same reason,
   `_block`, and `NonfiniteError`.
-- [ ] Show that the tests can fail: leave out one kind of tensor by hand, run, and put it back.
-- [ ] Compare several updates with the revision before, bit for bit, on one thread. Run
+- [x] Show that the tests can fail: leave out one kind of tensor by hand, run, and put it back.
+- [x] Compare several updates with the revision before, bit for bit, on one thread. Run
   `tests/test_learning_*.py`. Commit.
 
 ### Task 2: A later state for a learner in use
@@ -61,13 +61,13 @@ that reaches it from the programs. With one learner, the code of today runs.
 **Produces:** `Learner.advance(state: LearnerState, updates: int) -> None` and
 `state_hash(state: LearnerState) -> str`, a hash of the counter and of every name and bit.
 
-- [ ] Write tests: after `advance`, the learner equals the state bit for bit, goes on like the usual one,
+- [x] Write tests: after `advance`, the learner equals the state bit for bit, goes on like the usual one,
   and `online`, `target`, and all parameters are the same objects as before. A count that does not fit,
   0 updates, waiting gradients, and a tensor with another shape raise `StateError` and change nothing.
   An interruption in the middle leaves an invalid learner.
-- [ ] Run them: they fail, since there is no `advance`.
-- [ ] Move everything after the first checks of `restore` into `_load(state)`, and call it from both.
-- [ ] Run `tests/test_learning_*.py`. Commit.
+- [x] Run them: they fail, since there is no `advance`.
+- [x] Move everything after the first checks of `restore` into `_load(state)`, and call it from both.
+- [x] Run `tests/test_learning_*.py`. Commit.
 
 ### Task 3: Learning in processes
 
@@ -88,16 +88,16 @@ that reaches it from the programs. With one learner, the code of today runs.
   `Population.update_times: Mapping[str, Sequence[float]]` in milliseconds.
 - The report gets `learners` with `count`, `agents`, and `processes`, only if processes learned.
 
-- [ ] Write the tests of equality from the spec: 1 against 2, 3, and 8 learners over generations of which
+- [x] Write the tests of equality from the spec: 1 against 2, 3, and 8 learners over generations of which
   at least two learn; a forced, reversed order of finishing; no process without updates.
-- [ ] Write the tests of failure: a wrong ticket of each kind; an error after another agent has
+- [x] Write the tests of failure: a wrong ticket of each kind; an error after another agent has
   returned; death before the first task, while receiving, learning, and sending; Ctrl-C while starting,
   learning, and ending, and twice; the main process is killed. Each one checks that the boundary is the
   old one and that no process is left.
-- [ ] Run them: they fail, since there is no `parallel`.
-- [ ] Implement as the spec says. SIGINT is blocked around starting and ending; the tracker of
-  `multiprocessing` starts before that, because it unblocks signals.
-- [ ] Run `tests/test_population_*.py`. Commit.
+- [x] Run them: they fail, since there is no `parallel`.
+- [x] Implement as the spec says. SIGINT is blocked around starting and ending. (Starting the
+  tracker of `multiprocessing` first turned out not to be needed.)
+- [x] Run `tests/test_population_*.py`. Commit.
 
 ### Task 4: The option in managed runs
 
@@ -107,10 +107,10 @@ that reaches it from the programs. With one learner, the code of today runs.
 **Produces:** `ManagedRun.create(..., learners=1)` and `ManagedRun.resume(..., learners=1)`. The environment
 has `learners` only if it is more than 1.
 
-- [ ] Write tests: 1, 3, 1 with `resume` in between equals an uninterrupted run with 1; a strict run
+- [x] Write tests: 1, 3, 1 with `resume` in between equals an uninterrupted run with 1; a strict run
   refuses 2 when created, before a directory exists, and when resumed; 0 and 9 are refused; an old
   snapshot gives no note with 1; `--learners` reaches the run from the command line.
-- [ ] Run them, implement, and run `tests/test_checkpoint_*.py`. Commit.
+- [x] Run them, implement, and run `tests/test_checkpoint_*.py`. Commit.
 
 ### Task 5: Times
 
@@ -120,16 +120,16 @@ has `learners` only if it is more than 1.
 **Produces:** `generation_bench.py --learners N`; its report has `learners`, `updates_per_second` from
 the real time, and `all_processes_peak_resident`.
 
-- [ ] Write tests: with 2 learners, parts add up to the whole, none is negative, and every update has a
+- [x] Write tests: with 2 learners, parts add up to the whole, none is negative, and every update has a
   time; `device_compare` refuses reports with different numbers of learners, and accepts old ones as 1.
-- [ ] Run them, implement, and run `tests/test_device_bench.py`. Commit.
+- [x] Run them, implement, and run `tests/test_device_bench.py`. Commit.
 
 ### Task 6: Documentation and the whole suite
 
 **Files:** Modify `training/LEARNING.md`, `training/CHECKPOINTS.md`, `training/POPULATION.md`,
 `training/README.md`.
 
-- [ ] Describe the option, what stays equal and what does not on `mps`, and the measurements of the
+- [x] Describe the option, what stays equal and what does not on `mps`, and the measurements of the
   owner's Mac. Name no recommended number before the full generations were measured.
-- [ ] Run `ruff check`, `ruff format --check`, `mypy`, and the whole suite. Commit, push.
-- [ ] Give the owner the commands for the physical Mac.
+- [x] Run `ruff check`, `ruff format --check`, `mypy`, and the whole suite. Commit, push.
+- [x] Give the owner the commands for the physical Mac.
