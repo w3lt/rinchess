@@ -86,6 +86,68 @@ def played(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return directory
 
 
+# Several learners
+
+
+def test_the_number_of_learners_can_change_at_every_start(tmp_path: Path) -> None:
+    usual = smoke(**{**EVERYTHING, "model": SMALL})
+    ManagedRun.create(tmp_path / "a", configuration(), **OPTIONS).close()
+    for learners in (1, 3, 1, 2):
+        with ManagedRun.resume(tmp_path / "a", learners=learners, **OPTIONS) as run:
+            report = run.run_generation().report
+            assert without_times(report) == without_times(usual.run_generation())
+            assert different(run.population.capture(), usual.capture()) == []
+            # Only a process with several of them says how many.
+            head = run.store.head.snapshot
+            saved = snapshot.read_snapshot(run.store.snapshot(head), head).environment
+            assert saved.get("learners", 1) == learners
+            assert ("learners" in saved) == (learners > 1)
+    assert usual.boundary.updates > 0
+    verify(tmp_path / "a")
+
+
+def test_a_run_of_one_learner_gets_no_note(played: Path, tmp_path: Path) -> None:
+    shutil.copytree(played, tmp_path / "a")
+    with ManagedRun.resume(tmp_path / "a", **OPTIONS) as run:
+        assert not any("learners" in note for note in run.notes)
+    with ManagedRun.resume(tmp_path / "a", learners=2, **OPTIONS) as run:
+        assert "learners was None and is 2" in run.notes
+
+
+@pytest.mark.parametrize("learners", [0, 5, True])
+def test_impossible_numbers_of_learners_leave_nothing(
+    played: Path, tmp_path: Path, learners: int
+) -> None:
+    with pytest.raises(StateError, match="1 to 4 agents"):
+        ManagedRun.create(tmp_path / "new", configuration(), learners=learners, **OPTIONS)
+    assert not (tmp_path / "new").exists()
+    shutil.copytree(played, tmp_path / "a")
+    with pytest.raises(StateError, match="1 to 4 agents"):
+        ManagedRun.resume(tmp_path / "a", learners=learners, **OPTIONS)
+    ManagedRun.resume(tmp_path / "a", **OPTIONS).close()  # Nobody holds it.
+
+
+def test_equal_bits_need_one_learner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The rest of the strict profile. Threads between operations can only be set in a new process.
+    monkeypatch.setattr(torch, "get_num_interop_threads", lambda: 1)
+    options = {**OPTIONS, "workers": 1}
+    usual = torch.are_deterministic_algorithms_enabled()
+    torch.use_deterministic_algorithms(True)
+    try:
+        with pytest.raises(UnsupportedError, match="equal bits need learners = 1, not 2"):
+            ManagedRun.create(
+                tmp_path / "a", configuration(), is_strict=True, learners=2, **options
+            )
+        assert not (tmp_path / "a").exists()
+        # Whoever resumes it does not have to know that it is strict.
+        ManagedRun.create(tmp_path / "a", configuration(), is_strict=True, **options).close()
+        with pytest.raises(UnsupportedError, match="equal bits need learners = 1, not 2"):
+            ManagedRun.resume(tmp_path / "a", learners=2, **options)
+        ManagedRun.resume(tmp_path / "a", **options).close()
+    finally:
+        torch.use_deterministic_algorithms(usual)
+
+
 # Sessions
 
 

@@ -18,6 +18,7 @@ import population_run  # noqa: E402
 from checkpoint_child import SMALL  # noqa: E402
 from population_cases import smoke  # noqa: E402
 from rinchess_rl.checkpoint import inspect  # noqa: E402
+from rinchess_rl.population import parallel, runner  # noqa: E402
 from test_model_devices import DEVICES  # noqa: E402
 
 CPU = torch.device("cpu")
@@ -79,6 +80,30 @@ def test_the_commands_of_the_driver(
         run(monkeypatch, checkpoint_run, "resume", place, *LIMITS, 0)
     text = capsys.readouterr().err
     assert f"published {earlier}: all checksums are right" in text
+
+
+@pytest.mark.usefixtures("small")
+def test_the_driver_passes_the_number_of_learners_on(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    place, found = tmp_path / "a", []
+    usual = parallel.learn_together
+
+    def counted(tasks: Any, count: int, device: Any) -> Any:
+        found.append(count)
+        return usual(tasks, count, device)
+
+    monkeypatch.setattr(runner, "learn_together", counted)
+    create = ("create", place, "--config", "smoke", *LIMITS, 2)
+    run(monkeypatch, checkpoint_run, *create, "--learners", 3)
+    run(monkeypatch, checkpoint_run, "resume", place, *LIMITS, 1, "--learners", 2)
+    run(monkeypatch, checkpoint_run, "resume", place, *LIMITS, 1)  # The default is 1.
+    assert found == [3, 2]  # The first generation makes no update.
+    for wrong, message in ((0, "positive integer"), (9, "1 to 4 agents")):
+        with pytest.raises(SystemExit) as error:
+            run(monkeypatch, checkpoint_run, "resume", place, *LIMITS, 1, "--learners", wrong)
+        assert error.value.code != 0
+        assert message in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("small")

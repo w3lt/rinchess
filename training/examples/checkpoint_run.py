@@ -24,6 +24,9 @@ that takes longer than the last can exceed the time.
 after some of its generations, and is complete after ``--limit`` of them. Games that are pending are
 played first, also with ``--generations 0``. If the time is over, no other pair of games begins.
 
+``--learners`` lets so many agents learn at the same time, each in a process of its own. It is no
+property of the run, so every ``resume`` can choose another number. ``--strict`` needs 1.
+
 Ctrl-C is safe at any moment. The generation that was running is lost, and ``resume`` plays it
 again. ``CHECKPOINTS.md`` explains everything else.
 """
@@ -201,6 +204,7 @@ def create(options: argparse.Namespace) -> None:
         device,
         workers=options.workers,
         is_strict=options.strict,
+        learners=options.learners,
         evaluation=evaluation,
     )
     train(run, options)
@@ -210,7 +214,10 @@ def resume(options: argparse.Namespace) -> None:
     """Go on with a run."""
     device = usable_device(options.device)
     set_profile(options)
-    train(ManagedRun.resume(options.directory, device, workers=options.workers), options)
+    run = ManagedRun.resume(
+        options.directory, device, workers=options.workers, learners=options.learners
+    )
+    train(run, options)
 
 
 def show(options: argparse.Namespace) -> None:
@@ -300,6 +307,12 @@ def main() -> None:
         one.add_argument("--minutes", type=positive, required=True, help="begin none after this")
         one.add_argument("--device", default="cpu")
         one.add_argument("--workers", type=int, help="threads that play chess")
+        one.add_argument(
+            "--learners",
+            type=count,
+            default=1,
+            help="agents that learn at the same time; usually 1",
+        )
         one.add_argument("--strict", action="store_true", help="repeat every bit; only on the CPU")
         if name == "create":
             one.add_argument("--config", choices=CONFIGURATIONS, required=True)

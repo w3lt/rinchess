@@ -15,6 +15,10 @@ compares them.
 This is the code of a real run with real writing, but it has another name, begins in an empty
 temporary directory, and is thrown away. It never reads or writes a run. Updates are timed
 without synchronizing the device more than training does, so that nothing here is slower than it.
+
+``--learners`` lets so many agents learn at the same time, as in ``checkpoint_run.py``. The parts of
+the generation are always real times, so they add up. The time of one update is that in its own
+process, in which the others are at work too.
 """
 
 import argparse
@@ -30,6 +34,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from fractions import Fraction
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -112,7 +117,8 @@ def time_updates(run: ManagedRun) -> list[float]:
     """Let the learners write the time of each update in milliseconds into the result.
 
     An update waits for its last check of the device, so only the target network can still be
-    computed when it returns, and the next batch waits for that.
+    computed when it returns, and the next batch waits for that. Updates in other processes are
+    not seen here, see ``Population.update_times``.
     """
     found: list[float] = []
 
@@ -182,6 +188,10 @@ def generation(run: ManagedRun, times: list[float], device: torch.device) -> dic
     seconds, games, budget = found["seconds"], found["games"], found["budget"]
     if budget["completed_steps_per_learner"] != budget["scheduled_steps_per_learner"]:
         raise RuntimeError("not all updates were made")
+    updates = budget["completed_steps_per_learner"] * len(found["agents"])
+    times.extend(chain.from_iterable(run.population.update_times.values()))
+    if len(times) != updates:
+        raise RuntimeError(f"{len(times)} of {updates} updates were timed")
     parts = {
         "collection": sum(seconds.get(name, 0.0) for name in COLLECTION),
         "replay": seconds.get(REPLAY, 0.0),
@@ -198,9 +208,11 @@ def generation(run: ManagedRun, times: list[float], device: torch.device) -> dic
         "endings": games["endings"],
         "insertions": budget["all_new_insertions"],
         "updates_per_agent": budget["completed_steps_per_learner"],
-        "updates": budget["completed_steps_per_learner"] * len(found["agents"]),
+        "updates": updates,
+        "updates_per_second": updates / (parts["replay"] + parts["learning"]) if updates else None,
         "seconds": {"all": whole, **parts},
         "phases": seconds,
+        "processes": found.get("learners"),
         "plies_per_second": games["plies"] / parts["collection"],
         "games_per_second": games["games"] / parts["collection"],
         "update": describe_updates(times),
@@ -268,6 +280,7 @@ def measure(
     has_evaluation: bool = False,
     backups: Path | None = None,
     workers: int | None = None,
+    learners: int = 1,
 ) -> dict[str, Any]:
     """Run the fixed generation, and return its work, its times, and its checks."""
     evaluation = None
@@ -278,7 +291,9 @@ def measure(
         evaluation = RunEvaluation(definition, limit=1 + natural)
     with tempfile.TemporaryDirectory(prefix="rinchess-bench-", dir=place) as directory:
         path = Path(directory) / "run"
-        with ManagedRun.create(path, config, device, workers=workers, evaluation=evaluation) as run:
+        with ManagedRun.create(
+            path, config, device, workers=workers, evaluation=evaluation, learners=learners
+        ) as run:
             start, times = initial_state(run), time_updates(run)
             fixed = generation(run, times, device)
             work = {
@@ -307,7 +322,13 @@ def measure(
         }
     agents, usual = len(config.variants), config.batch_size * len(config.variants) / 2
     full, _ = replace(config, replay_ratio=Fraction(1)).budget.spend(0, fixed["insertions"])
+    resident = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (
+        1 if sys.platform == "darwin" else 1024
+    )
+    processes = (fixed["processes"] or {"processes": []})["processes"]
+    others_resident = [one["memory"]["process_peak_resident"] for one in processes]
     return {
+        "learners": learners,
         "work": work,
         "fixed_generation": fixed,
         "same_games_all_updates": project(fixed, full * agents, fixed["plies"]),
@@ -316,8 +337,9 @@ def measure(
         "evaluation": played,
         "backup": saved,
         "checks": checks,
-        "process_peak_resident": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        * (1 if sys.platform == "darwin" else 1024),
+        "process_peak_resident": resident,
+        # Not all of them reach their peak at the same time, so this is the most that it can be.
+        "all_processes_peak_resident": resident + sum(others_resident),
     }
 
 
@@ -350,6 +372,7 @@ def report(options: argparse.Namespace) -> dict[str, Any]:
             has_evaluation=options.evaluate,
             backups=options.backups,
             workers=options.workers,
+            learners=options.learners,
         )
     except Exception as error:
         return found | {"reason": f"{type(error).__name__}: {error}"}
@@ -379,7 +402,8 @@ def markdown(found: Mapping[str, Any]) -> str:
         f"Fixed work: {fixed['games']} games with {fixed['plies']:,} plies and {share} "
         f"({fixed['updates']:,}). Revision {host['revision']}"
         f"{' with uncommitted changes' if host['is_dirty'] else ''}, PyTorch {host['torch']}, "
-        f"{'driver ' + str(host['gpu_driver']) + ', ' if 'gpu_driver' in host else ''}FP32.",
+        f"{'driver ' + str(host['gpu_driver']) + ', ' if 'gpu_driver' in host else ''}FP32. "
+        f"Agents that learned at the same time: {found['learners']}.",
         "",
         "| part | s |",
         "|---|---:|",
@@ -391,9 +415,14 @@ def markdown(found: Mapping[str, Any]) -> str:
     update = fixed["update"]
     lines += [
         f"- one update: median {update['median_ms']:.1f} ms, 95% below {update['p95_ms']:.1f} ms, "
-        f"99% below {update['p99_ms']:.1f} ms, the first one {update['first_ms']:.0f} ms; "
-        f"{1e3 / update['mean_ms']:.2f} updates per second",
-        f"- largest memory of the process: {found['process_peak_resident'] / 2**20:,.0f} MiB",
+        f"99% below {update['p99_ms']:.1f} ms, the first one {update['first_ms']:.0f} ms",
+        f"- {fixed['updates_per_second']:.2f} updates per second of all agents, with their batches",
+        f"- largest memory of the process: {found['process_peak_resident'] / 2**20:,.0f} MiB"
+        + (
+            f", and of all processes: {found['all_processes_peak_resident'] / 2**20:,.0f} MiB"
+            if found["learners"] > 1
+            else ""
+        ),
     ]
     if fixed["device_peak_allocated"] is not None:
         lines.append(
@@ -447,6 +476,9 @@ def main() -> None:
     parser.add_argument("--backups", type=Path, help="also time a backup in this directory")
     parser.add_argument("--place", type=Path, help="a directory for the temporary run")
     parser.add_argument("--workers", type=int, help="threads that play chess")
+    parser.add_argument(
+        "--learners", type=int, default=1, help="agents that learn at the same time"
+    )
     parser.add_argument("--units-per-hour", type=float, help="what the runtime costs, for costs")
     parser.add_argument("--label", default="", help="a name for the report")
     parser.add_argument("--json", type=Path, help="write all numbers to this file")
@@ -454,6 +486,8 @@ def main() -> None:
     options = parser.parse_args()
     if options.natural < 0:
         parser.error("--natural cannot be negative")
+    if not 1 <= options.learners <= len(configuration().variants):
+        parser.error(f"--learners must be from 1 to {len(configuration().variants)}")
     if options.natural and options.quick:
         parser.error("--natural needs --full, because later generations need all updates")
     found = report(options)
