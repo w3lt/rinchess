@@ -438,10 +438,13 @@ class Learner[Inputs]:
         tensors: list[Tensor] = list(self._trainable.values())
         for state in self.optimizer.state.values():
             tensors += [value for value in state.values() if isinstance(value, Tensor)]
-        # AdamW counts its steps on the CPU, whatever the device of the parameters is.
-        checks = [tensor.detach().isfinite().all() for tensor in tensors]
-        for device in {check.device for check in checks}:
-            if not bool(torch.stack([c for c in checks if c.device == device]).all()):
+        # Joined, because a small operation for each tensor takes long on a GPU. AdamW counts its
+        # steps on the CPU, whatever the device of the parameters is.
+        groups: dict[tuple[torch.device, torch.dtype], list[Tensor]] = {}
+        for tensor in tensors:
+            groups.setdefault((tensor.device, tensor.dtype), []).append(tensor.detach().flatten())
+        for group in groups.values():
+            if not bool(torch.cat(group).isfinite().all()):
                 reason = "parameters or moments were not finite after the step"
                 self._block(reason)
                 raise NonfiniteError(reason)
