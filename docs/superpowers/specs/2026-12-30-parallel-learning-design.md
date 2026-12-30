@@ -1,81 +1,196 @@
 # Several agents learn at the same time
 
-Status: proposed, not approved yet.
+Status: amended after the review of 2026-12-30. The owner agreed to the amendments. **Nothing is
+implemented yet**, and this text waits for the owner's approval.
 
 ## Why
 
-A usual generation of `pilot8` takes 31 minutes on the owner's Mac (M4 Pro, 12 cores, 24 GB), and
-about 29 of them are learning: 8 agents with about 596 updates each, one agent after the other. The
-goal is to make training faster **without changing the experiment**: still eight agents, the same
-games, batches, number of updates, and settings.
+A usual generation of `pilot8` takes about 31 minutes on the owner's Mac (M4 Pro, 12 cores, 24 GB),
+and 28 to 29 of them are learning. Both are **projections** from a run with a sixteenth of the updates.
+The agents learn one after the other: 8 agents with about 596 updates each.
+
+The goal is to make training faster **without changing the experiment**. That means:
+
+- The algorithm, the settings, the precision, the rules of sampling, and the formula of the budget
+  stay the same.
+- On the CPU with one thread, every bit stays the same, whatever the number of learners is.
+- On `mps`, runs do not repeat bit for bit, with or without parallel learning. Two equal runs of today
+  already differ in the last bits. That can change moves later, and with them the games, the
+  insertions, and even the number of updates. So "the same games" is no promise there.
 
 ## What was measured
 
-`benchmarks/parallel_bench.py` on that Mac, revision `30b46e9`, `mps`, 20 s for each layout:
+`benchmarks/parallel_bench.py` on that Mac, revision `30b46e9` with uncommitted changes, `mps`, 20 s for
+each layout, one run. `today` was measured first and last: 3.06 and 3.26 updates/s, so **differences of
+a few percent mean nothing here**.
 
-| Layout | Updates per second | Learning of 8 agents |
-|---|---:|---:|
-| today | 3.17 | 25.1 min |
-| 2 on the GPU | 4.85 | 16.4 min |
-| 3 on the GPU | 5.44 | 15.0 min |
-| 2 on the GPU, 2 on the CPU | 5.56 | 14.9 min |
-| 8 on the CPU | 4.13 | 19.4 min |
+| Learners on the GPU | Updates/s, measured | Learning of 8 agents, projected | Peak of all processes |
+|---:|---:|---:|---:|
+| 1 | 3.18 | 25.0 min | 613 MiB |
+| 2 | 4.83 | 16.5 min | 1,042 MiB |
+| 3 | 5.44 | 15.1 min | 1,564 MiB |
+| 4 | 5.74 | 13.8 min | 2,152 MiB |
+| 5 | 5.80 | 14.0 min | 2,621 MiB |
+| 6 | 5.95 | 14.1 min | 3,192 MiB |
+| 8 | 5.95 | 13.4 min | 4,202 MiB |
 
-The minutes are projections. That for three on the GPU differs from the 16.4 of the program, because
-the last two agents run faster than three did. No layout got beyond 5.6, so that is about the limit of
-this machine. Four or more on the GPU were not measured.
+- The projection is ours. It uses the rate that belongs to the number of learners still at work, while
+  the program keeps the rate of each process, which is wrong when agents are left over.
+- **The GPU is full at about 6 updates/s.** An earlier version of this text said 5.6, from 3 learners.
+- 5 and 6 learners are not better than 4: eight agents need two rounds with each of them, and the second
+  round does not fill the GPU.
+- One learner with one thread is as fast as today, so the number of threads explains nothing.
+- The peak is resident memory, which may not include all memory of the GPU.
+- Only the network `free` was measured, with four batches that were ready. That is the network of four
+  of the eight agents.
 
-## Approaches
-
-1. **All agents on the GPU, some at a time. Proposed.** As fast as the best mix, every agent is treated
-   the same, as today, and the CPU stays free.
-2. **Two on the GPU and two on the CPU.** Equally fast. But agents would differ by the rounding of their
-   device, and it needs twice the memory and a fixed place for each agent.
-3. **One pass of the GPU for several agents.** Two agents took 388 ms instead of 307 ms one by one, on
-   a virtual Mac. Rejected.
+Mixes with the CPU reached 5.56 at most, need more memory, and would treat agents differently.
 
 ## Design
 
-- A new option `--learners N` for `create` and `resume` of `checkpoint_run.py`, and for
-  `generation_bench.py`. The default is 1, which is exactly what happens now. `--strict` needs 1.
-- `N` is no part of the configuration of a run, like `--workers`. **An existing run can go on with
-  it**, and can go back to 1.
-- When a generation begins to learn, it starts `N` processes, and ends them afterwards. Starting takes
-  seconds, and nothing stays in memory while games are played. Each process takes the next agent that
-  waits, until none is left.
-- The main process keeps the replay memory and all agents. It draws the batches of each agent, in the
-  same order as now, and sends them to its process, a few in advance. A batch has about 120 KiB.
-- A process gets the state of the learner, makes all updates of this generation, and sends back the new
-  state and the numbers for the report. The main process replaces its learner by one with this state,
-  through `Learner.restore`, which already checks every number.
-- States are sent as packed arrays and never by pickling `LearnerState`: its tensors share memory, so
-  that made 5.7 GiB of one agent.
-- **Failures stay as they are.** If a process fails or is killed, or after Ctrl-C, all others are ended,
-  the generation is lost, and `resume` plays it again. Nothing incomplete is published.
-- The report has the real time of learning, and for each agent the time in its own process.
+### The option
 
-**Second, separate change:** after each step, the learner looks at 540 parameters and their moments one
-by one for numbers that are not finite. Joining them first finds the same and takes 8 ms instead of 29,
-on a virtual Mac. No result changes.
+- `--learners N` for `create` and `resume` of `checkpoint_run.py`, and for `generation_bench.py`. N is 1
+  to the number of agents; anything else is an error.
+- The default is 1, and **with 1 the code of today runs, unchanged**, without another process.
+- A strict run refuses more than 1 with a clear error. That also holds when a strict run is resumed,
+  where the command line does not say that it is strict.
+- N is no part of the configuration of a run, like `--workers`. A run can go on with another N at every
+  start. The environment of a snapshot records it, and a difference is only a note.
+- The format of snapshots does not change. `cloud_run.py` does not change.
 
-## How we know that it is right
+### One generation
 
-- On the CPU with one thread, a generation with `--learners 2` gives bit for bit the same networks,
-  moments, memories, and next batches as with 1.
-- A run that is stopped and resumed with another `N` is accepted.
-- A process that fails, is killed, or is interrupted loses only its generation and leaves no process.
-- The joined check notices NaN and both infinities in every parameter and moment.
-- On the owner's Mac: `learner_check.py --require mps`, then `generation_bench.py --full` with 1, 3, 4,
-  and 8 learners, which decides which `N` to use.
+1. **Draw.** The main process draws all rows of all updates, agent by agent, from the same memory and
+   random numbers as now. It also computes the counters of the report that need the rows, because they
+   use the identity of the games in memory. Nothing else ever draws, so the order in which processes
+   finish cannot change a batch.
+2. **Start.** It starts N processes with `spawn`. Without updates, as in the warm-up, it starts none.
+3. **Send.** Each process gets one agent: its task, its state, and all of its rows together with their
+   games. After the result it gets the next agent that waits.
+4. **Learn.** The process builds the learner, restores the state with `Learner.restore`, and makes
+   all updates. It rebuilds each batch from its rows with the code of today.
+5. **Return.** It sends back the new state, the numbers of the report, and its times.
+6. **Check and take over.** Only when **all** results have arrived and were checked, the main process puts
+   the states into its learners.
+7. **End.** All processes end before the probes. Nothing stays in memory while games are played.
 
-On `mps`, the last bits can differ from those of a run with one learner. They already differ between
-two equal runs there.
+Rows are sent once instead of batches one by one. All rows of 600 batches with their games took 0.8 MiB
+in a test with random games, while one batch takes 0.12 MiB. So there is no queue of batches, no number of
+batches in advance to choose, and no process that waits for its next batch.
+
+### Whose state it is
+
+A task names the run, the generation, the agent, the number of updates before, the number of updates
+to make, and a hash of the state at the beginning. A process hashes the state that it restored, and
+its result repeats all of that. The main process refuses a result unless everything fits.
+
+This matters because `alpha1`, `alpha2`, `delta1`, and `delta2` have the same network: a state of the
+wrong one would fit without any error.
+
+### Putting a state into a learner
+
+**Learners are never replaced.** The population also refers to their networks in `_agents` and
+`_modules`. With a replaced learner, exports and probes would use the old network, and a failure
+would not invalidate the new one.
+
+`Learner` gets one new method for a learner that is in use. It takes a state that is exactly the
+expected number of updates ahead, and does what `restore` does: check everything first, block, copy into
+the same tensors, set the optimizer and the counter, release, and compare every bit. Both share their
+code. If it fails in between, the learner stays invalid, and with it the generation.
+
+States travel as joined arrays, about 10.6 MiB for each agent.
+
+### Processes
+
+- Each process has one pipe of its own. A shared queue is not used: when a process was killed while it
+  sent a large result, reading the queue hung in spite of its timeout.
+- Each side closes the end of the pipe that it does not use. Otherwise a death is not noticed.
+- The main process waits for pipes and for the end of processes together.
+- Each process computes with one thread, also when it rebuilds and encodes batches.
+- Ctrl-C reaches only the main process. It is blocked while processes start, so that they inherit
+  this, and it is handled right afterwards.
+- A process ends by itself when the main process is gone. It looks between two updates, and a waiting
+  pipe ends anyway.
+- After any error the main process ends all processes, first politely, then by force, and waits for
+  them.
+
+### Failures
+
+They stay as they are. If anything fails, is killed, or is interrupted, the generation is lost, nothing is
+published, and `resume` plays it again. The error names the agent and what happened in its process.
+
+### Times
+
+- `replay to ready inputs` is the drawing, and `learning` is the real time from starting the processes
+  until the last state is in its learner. They do not overlap, so parts still add up to the whole.
+- A new part of the report, `learners`, has N and for each agent the times in its own process: start,
+  restoring, rebuilding and encoding, updates, and sending. It also has the peak memory of each process.
+  **These overlap and are never added to the real time.** With one learner, this part is missing.
+- Updates per second are all updates divided by the real time of `learning`.
+- The device is not synchronized more often than now.
+- `generation_bench.py` gets the times of single updates from the processes. Now it can only see those of
+  the main process, and would fail without any. `device_compare.py` refuses to compare reports with
+  different numbers of learners.
+
+## Tests
+
+All of them compute on the CPU with one thread and very small networks. "Equal" means networks, targets,
+moments, memories, random numbers, counters, reports without times, exports, and the next draws, bit for
+bit.
+
+| Test | What it would find |
+|---|---|
+| 1 and 2 learners are equal over 3 generations, at least 2 of which learn | states that do not reach the games, exports, or the next updates |
+| the same with 3 | mistakes with agents that are left over |
+| the same with 8, once | mistakes when all learn together |
+| 1, then 3, then 1, with a snapshot and `resume` in between | anything that depends on N in a snapshot |
+| the processes finish in a forced, reversed order | results that depend on who is first |
+| results of siblings, of another generation, and with a wrong count | states in the wrong place |
+| one process fails after another one has returned its state | half a generation that is published |
+| a process is killed while it receives, while it learns, and while it sends | hanging, and processes left behind |
+| Ctrl-C while processes start, learn, and end | the same |
+| the main process is killed | processes left behind |
+| the new method of `Learner`: same objects, marks, a failure in the middle, a state that does not fit | references to old objects, and learners that are half new |
+| a strict run refuses more than 1, also when resumed | bits that were promised and not kept |
+
+Equal bits on `mps` are not tested, because two runs of today do not have them either.
+
+## Measurements that decide
+
+On the owner's M4 Pro, plugged in and with nothing else running:
+
+1. `learner_check.py --require mps` passes.
+2. `generation_bench.py --full` with 1, 4, and 8 learners, three times each, in changing order. That takes
+   about four hours and can run over night. It has all three networks, real batches, starting,
+   and heat, so `parallel_bench.py` is not extended.
+
+Accepted if:
+
+- all tests above and the whole test suite pass, and no process is left behind,
+- the whole generation takes at least 25% less time than with 1 learner,
+- the machine does not swap.
+
+The number to recommend is the smallest one within 3% of the fastest. **We expect 4**: by projection it is
+3.7% behind 8, which is less than this benchmark can tell apart, with half of the memory.
+
+Only the M4 Pro is supported for now. The M5 with 16 GB was not measured.
 
 ## Expected
 
-About 20 minutes for a usual generation instead of 31. This is an estimate from the numbers above.
+About 18 to 19 minutes for a usual generation with 4 learners instead of 31. This is a projection. It
+does not contain starting the processes, whose first update alone took 4 s in the measured generation.
+
+## Order of the work
+
+1. The joined check, which has [a text of its own](2026-12-30-joined-finite-check-design.md).
+2. The new method of `Learner`.
+3. Learning in processes, with the tests of failures.
+4. Times in the report and in `generation_bench.py`.
+5. The measurements, and then the recommended number in the documentation.
 
 ## Not a part of this
 
 Other settings of learning, FP16, fused AdamW (it rounds differently, and old snapshots would refuse
-it), faster games, and parallel learning in `cloud_run.py`.
+it), faster games, processes that stay alive between generations, and parallel learning in
+`cloud_run.py`.
