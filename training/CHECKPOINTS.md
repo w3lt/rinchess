@@ -216,6 +216,31 @@ schedule is enabled, and exports alone never create work.
 - `run_generation` raises `ControlError` while something is pending or after a stop.
   `store.clear_stop` needs a reason, and both stay in the history.
 
+## Backups
+
+`Backups` in `checkpoint/backup.py` keeps copies on storage that promises neither locks, nor renames, nor
+an order of writes, such as a mounted Google Drive. `examples/cloud_run.py` uses it after each
+generation, see [COLAB.md](COLAB.md).
+
+| Path | Content |
+|---|---|
+| `packs/*.log.tgz` | what is new since the backup before: commits, events, exports, reports. Kept forever |
+| `packs/*.state.tar` | one snapshot. Removed when no receipt needs it |
+| `receipts/*.json` | a complete backup: the head, and all packs with their sizes and hashes |
+| `lease.json` | which session writes |
+
+Every file has a new name and is read back. The receipt is written last, so an interrupted backup does
+not exist, and the one before is as it was. `restore` reads the newest backup completely, builds the run
+in another directory, checks the history and all bundles, and only then gives it its name. If anything is
+wrong, it says so and takes the backup before. The latest three can be restored, and the last one from
+which a run was restored. That one is proven: storage that uploads later can lose a pack without telling
+the session that wrote it, and then all backups after it are lost too. A restored run has the
+same files as the original, apart from `generations.jsonl`, which `resume` makes again.
+
+Nothing chooses between two histories: if two sessions continued one run, `restore` needs the name of a
+receipt. A backup is no recovery and no fork. The branch stays the same, because only one of them
+goes on.
+
 ## Recoveries
 
 `resume` never goes back on its own. If `HEAD`, a commit, or a snapshot is damaged, it refuses, and

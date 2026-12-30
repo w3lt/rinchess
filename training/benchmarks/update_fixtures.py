@@ -7,10 +7,12 @@ has moments, and its two networks differ. It is thrown away after each measureme
 
 import hashlib
 import json
-from collections.abc import Sequence
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import fields
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -172,6 +174,51 @@ def reset(learner: Learner[ModelInputs], state: LearnerState) -> None:
         restore_network(network, check_network(network, saved, "a network"), saved)
     restore_optimizer(learner.optimizer, state.optimizer)
     learner.updates = state.updates
+
+
+PROJECTIONS = 32
+"""Numbers of a sketch for each part, one for each bit of a random integer."""
+
+
+def state_sketch(state: LearnerState) -> dict[str, list[float]]:
+    """Return a few numbers that change little if the state changes little, unlike a hash.
+
+    Processors round random normal numbers and square roots differently in the last bit, so the
+    same recipe has another ``state_digest`` elsewhere. Each part, such as all weights of the
+    online network, is multiplied by 32 vectors of random signs. The root of the mean square of
+    these products is about the norm of the part, and that of the differences between two sketches
+    is about the norm of the difference between two states.
+    """
+    found: dict[str, Any] = {}
+    for name, tensor in state.tensors():
+        values = tensor.detach().cpu().double().flatten().numpy()
+        seed = int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "little")
+        # `random_raw` is the same everywhere. Its upper half is not needed.
+        bits = np.random.PCG64(seed).random_raw(len(values))
+        part = found.setdefault(name.partition("/")[0], np.zeros(PROJECTIONS))
+        whole = values.sum()
+        for number in range(PROJECTIONS):
+            part[number] += (
+                2 * values[(bits >> np.uint64(number)) & np.uint64(1) == 1].sum() - whole
+            )
+    return {name: part.tolist() for name, part in found.items()}
+
+
+def sketch_difference(
+    one: Mapping[str, Sequence[float]], two: Mapping[str, Sequence[float]]
+) -> float:
+    """Return the largest estimated difference of a part, relative to its norm."""
+    if one.keys() != two.keys():
+        return math.inf
+    worst = 0.0
+    for name, part in one.items():
+        if len(part) != len(two[name]):
+            return math.inf
+        size = math.hypot(*part)
+        distance = math.dist(part, two[name])
+        if distance:
+            worst = max(worst, distance / size if size else math.inf)
+    return worst
 
 
 def state_digest(state: LearnerState) -> str:

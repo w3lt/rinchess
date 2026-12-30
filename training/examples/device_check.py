@@ -22,9 +22,12 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 from rinchess_rl import Ablation, Observation, Start, VectorChessEnv, pair_features
+from rinchess_rl.precision import use_full_precision
 from rinchess_rl.tensors import model_inputs, pair_channels, share
 from torch import Tensor, nn
 from torch.nn import functional
+
+use_full_precision()  # For every program that asks this one which devices there are.
 
 WIDTH = 16
 HEADS = 2

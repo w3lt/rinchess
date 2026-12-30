@@ -25,20 +25,43 @@ dev = [
     "ruff>=0.17.8,<0.18",
     "torch>=2.16,<3",
 ]
+# What a machine with an NVIDIA GPU needs to train, check, and measure. The same PyTorch,
+# but with CUDA. See COLAB.md.
+cuda = [
+    "chess>=2.0,<3",
+    "maturin>=1.17,<2",
+    "pytest>=9.2,<10",
+    "torch>=2.16,<3",
+]
 
 [tool.uv]
 # The extension is built by `maturin develop`, which shares the build directory
 # and the settings of the Cargo workspace. `uv` only provides the environment.
 package = false
+# On Linux, both contain PyTorch from another index, so only one can be installed.
+conflicts = [
+    [{ group = "dev" }, { group = "cuda" }],
+    [{ extra = "torch" }, { group = "cuda" }],
+]
 
-# The default wheels for Linux contain CUDA. Everything here runs without it.
+# The default wheels for Linux contain CUDA. Everything but the group `cuda` runs without it.
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
+# CUDA 13.2 supports the GPUs of Google Colab, from the T4 to the RTX PRO 6000.
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
 [tool.uv.sources]
-torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torch = [
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux'", group = "dev" },
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux'", extra = "torch" },
+    { index = "pytorch-cu132", marker = "sys_platform == 'linux'", group = "cuda" },
+]
 
 [tool.maturin]
 manifest-path = "../crates/rinchess-python/Cargo.toml"
@@ -62,6 +85,7 @@ ignore = ["D105", "D107", "D203", "D213"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["D103"]
+"notebooks/*" = ["D103", "E501"]  # A form needs its choices on one line.
 
 [tool.mypy]
 files = ["python", "tests", "examples", "benchmarks"]
