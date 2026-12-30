@@ -392,6 +392,7 @@ uv run --locked python benchmarks/model_bench.py --device cpu                  #
 uv run --locked python benchmarks/model_bench.py --device mps
 uv run --locked python benchmarks/learner_bench.py --device cpu                # one update
 uv run --locked python benchmarks/update_bench.py --quick                      # ways to compute it
+uv run --locked python benchmarks/parallel_bench.py --device mps               # several learners at once
 uv run --locked python benchmarks/replay_bench.py --quick                      # replay
 uv run --locked python benchmarks/generation_bench.py --quick --device mps     # a whole generation
 ```

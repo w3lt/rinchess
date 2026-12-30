@@ -325,6 +325,19 @@ random, so there are more endgames than strong players would reach, and less pad
 them. An update begins with transitions that were already drawn and rebuilt. Rotating the order
 reduces the influence of heat but does not remove it.
 
+## Several learners at once
+
+Training updates one agent after the other. `benchmarks/parallel_bench.py` measures what it would be
+worth to do that at the same time, with one process for each learner:
+
+```sh
+uv run --locked python benchmarks/parallel_bench.py --device mps --json results/parallel.json
+```
+
+`2g+4c` means two processes on the GPU and four on the CPU, and `today` is what training does now.
+Layouts that need too much memory or too many cores are skipped. Training itself does not use any of
+this yet, and the minutes for all eight agents are a projection.
+
 ## Limits
 
 - Nothing shows that this learns chess. Results are rare in random games, and one-step targets
