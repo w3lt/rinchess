@@ -192,7 +192,8 @@ def smoke(
     print(
         f"\n{counts['games']} games in {counts['slots']} slots, {counts['updates']} updates\n"
         f"one snapshot {whole / MIB:.2f} MiB, one set of exports {export / MIB:.2f} MiB, most in "
-        f"the directory at once {highest / MIB:.2f} MiB ({RECOVERY} old ones and a new one), "
+        f"the directory at once {highest / MIB:.2f} MiB ({min(repeats - 1, RECOVERY)} old and a "
+        f"new one), "
         f"one report {counts['report_bytes']:,} bytes"
     )
     return {
