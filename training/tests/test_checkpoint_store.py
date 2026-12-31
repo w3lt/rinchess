@@ -41,6 +41,7 @@ IDENTITY = {"run": "r", "branch": "b"}
 BEFORE = (
     "begin",
     "payload state.bin",
+    "payloads written",
     "payloads verified",
     "manifest",
     "snapshots verified",
