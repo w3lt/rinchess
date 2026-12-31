@@ -228,7 +228,7 @@ def _uninterrupted() -> Iterator[None]:
 
     They inherit that this thread blocks it. Here that is not enough: PyTorch has other threads, one
     of them gets the signal instead, and Python still calls the handler in the main thread. So
-    the handler waits too. No other thread than the main one is ever interrupted, or may do that.
+    the handler waits too. Only the main thread can replace it, and only that one is interrupted.
     """
     usual, seen = signal.getsignal(signal.SIGINT), []
     is_replaced = callable(usual) and threading.current_thread() is threading.main_thread()
