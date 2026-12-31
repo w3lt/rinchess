@@ -18,7 +18,12 @@ import generation_bench  # noqa: E402
 import update_fixtures  # noqa: E402
 from eight_cases import small8  # noqa: E402
 from rinchess_rl.evaluation import pilot_evaluation, plan_round  # noqa: E402
-from rinchess_rl.population import EIGHT_VARIANTS, PopulationConfig, pilot8_config  # noqa: E402
+from rinchess_rl.population import (  # noqa: E402
+    EIGHT_VARIANTS,
+    PopulationConfig,
+    pilot8_config,
+    telemetry,
+)
 
 CPU = torch.device("cpu")
 
@@ -167,12 +172,28 @@ def test_agents_that_learn_at_the_same_time(
     real = parts["replay"] + parts["learning"]
     assert fixed["updates_per_second"] == pytest.approx(fixed["updates"] / real)
     each = [one["memory"]["process_peak_resident"] for one in fixed["processes"]["processes"]]
+    peaks = {"device_peak_allocated", "device_peak_reserved"}
+    assert all(peaks < one["memory"].keys() for one in fixed["processes"]["processes"])
     assert found["all_processes_peak_resident"] == found["process_peak_resident"] + sum(each)
     text = capsys.readouterr().out
     assert "Agents that learned at the same time: 2." in text
     assert "and of all processes" in text
     with pytest.raises(SystemExit):
         run_bench(monkeypatch, tmp_path, "--full", "--learners", "9")
+
+
+def test_the_memory_of_a_gpu_counts_all_processes(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert set(generation_bench.all_device_peaks(CPU, None).values()) == {None}
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda _: 100)
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda _: 200)
+    gpu = torch.device("cuda")
+    alone = {"device_peak_allocated": 100, "device_peak_reserved": 200}
+    assert telemetry.device_peaks(gpu) == generation_bench.all_device_peaks(gpu, None) == alone
+    learners = {"processes": [{"memory": telemetry.device_peaks(gpu)} for _ in range(4)]}
+    assert generation_bench.all_device_peaks(gpu, learners) == {
+        "device_peak_allocated": 500,
+        "device_peak_reserved": 1000,
+    }
 
 
 def test_the_same_work_every_time(tmp_path: Path) -> None:

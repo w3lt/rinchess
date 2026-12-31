@@ -30,7 +30,7 @@ from rinchess_rl.learning.state import LearnerState, state_hash
 from rinchess_rl.model.config import ModelConfig
 from rinchess_rl.model.inputs import ModelInputs
 from rinchess_rl.model.network import build_model
-from rinchess_rl.population.telemetry import UpdateLog, memory_report
+from rinchess_rl.population.telemetry import UpdateLog, device_peaks, memory_report
 from rinchess_rl.precision import use_full_precision
 from rinchess_rl.replay.episodes import Episode, rebuild
 
@@ -211,7 +211,7 @@ def work(pipe: Connection, name: str) -> None:
                 result = perform(task, device, require_main)
                 sent = time.monotonic()
                 result = replace(result, state=as_arrays(result.state))
-                answer = _Answer(result, ready, sent, memory_report(device))
+                answer = _Answer(result, ready, sent, memory_report(device) | device_peaks(device))
             except Exception as error:
                 answer = _Failure(f"{type(error).__name__}: {error}", traceback.format_exc())
             pipe.send(answer)

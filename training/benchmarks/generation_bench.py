@@ -45,6 +45,7 @@ from costs import markdown as cost_lines
 from rinchess_rl.checkpoint import Backups, ManagedRun, verify
 from rinchess_rl.evaluation import Cadence, RunEvaluation, pilot_evaluation
 from rinchess_rl.population import PopulationConfig, pilot8_config
+from rinchess_rl.population.telemetry import device_peaks
 from rinchess_rl.precision import query_gpu, require_full_precision
 from update_bench import describe_host, empty_cache, unsuitable, write
 from update_fixtures import state_digest, state_sketch
@@ -175,6 +176,21 @@ def describe_updates(times: Sequence[float]) -> dict[str, float] | None:
     }
 
 
+def all_device_peaks(
+    device: torch.device, learners: Mapping[str, Any] | None
+) -> dict[str, int | None]:
+    """Return the largest memory on the device, with that of processes that learned.
+
+    A process only knows its own. Not all of them reach their peak at the same time, so with
+    several this is the most that it can be.
+    """
+    others = [one["memory"] for one in learners["processes"]] if learners else []
+    return {
+        name: None if own is None else own + sum(one[name] for one in others)
+        for name, own in device_peaks(device).items()
+    }
+
+
 def generation(run: ManagedRun, times: list[float], device: torch.device) -> dict[str, Any]:
     """Run and publish one generation, and return what it did and how long that took."""
     times.clear()
@@ -217,12 +233,7 @@ def generation(run: ManagedRun, times: list[float], device: torch.device) -> dic
         "games_per_second": games["games"] / parts["collection"],
         "update": describe_updates(times),
         "median_losses": [one and one["p50"] for one in losses],
-        "device_peak_allocated": torch.cuda.max_memory_allocated(device)
-        if device.type == "cuda"
-        else None,
-        "device_peak_reserved": torch.cuda.max_memory_reserved(device)
-        if device.type == "cuda"
-        else None,
+        **all_device_peaks(device, found.get("learners")),
         "gpu_utilization": watch.summary(),
     }
 
@@ -425,9 +436,11 @@ def markdown(found: Mapping[str, Any]) -> str:
         ),
     ]
     if fixed["device_peak_allocated"] is not None:
+        several = " of all processes, at most" if found["learners"] > 1 else ""
         lines.append(
-            f"- largest memory of the GPU: {fixed['device_peak_allocated'] / 2**20:,.0f} MiB "
-            f"in tensors, {fixed['device_peak_reserved'] / 2**20:,.0f} MiB reserved"
+            f"- largest memory of the GPU{several}: "
+            f"{fixed['device_peak_allocated'] / 2**20:,.0f} MiB in tensors, "
+            f"{fixed['device_peak_reserved'] / 2**20:,.0f} MiB reserved"
         )
     if fixed["gpu_utilization"]:
         lines.append(

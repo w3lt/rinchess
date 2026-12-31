@@ -208,3 +208,12 @@ def memory_report(device: torch.device) -> dict[str, int | None]:
         found["device_allocated"] = torch.cuda.memory_allocated(device)
         found["device_reserved"] = torch.cuda.memory_reserved(device)
     return found
+
+
+def device_peaks(device: torch.device) -> dict[str, int | None]:
+    """Return the largest memory that this process had on the device, which only CUDA knows."""
+    is_known = device.type == "cuda"
+    return {
+        "device_peak_allocated": torch.cuda.max_memory_allocated(device) if is_known else None,
+        "device_peak_reserved": torch.cuda.max_memory_reserved(device) if is_known else None,
+    }
