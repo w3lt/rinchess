@@ -18,7 +18,7 @@ pub use sample::{SampleError, Weights};
 pub use statistics::{Overlap, SourceStatistics, Statistics};
 
 use crate::digest::{content_id, sha256_hex};
-use crate::episode::{CLAIMS, EpisodeStart};
+use crate::episode::{DrawPolicy, EpisodeStart, is_playable};
 use rinchess_core::{Game, Move, Position};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -316,9 +316,9 @@ fn invalid(place: impl Into<String>, problem: impl fmt::Display) -> DatasetError
     }
 }
 
-/// A trajectory in memory.
+/// The game of a trajectory after it was replayed.
 #[derive(Clone, Debug)]
-struct Game64 {
+struct ReplayedGame {
     position: Position,
     moves: Vec<Move>,
 }
@@ -358,7 +358,7 @@ pub struct StartInfo {
 #[derive(Clone, Debug)]
 pub struct Dataset {
     trajectories: Vec<Trajectory>,
-    games: Vec<Game64>,
+    games: Vec<ReplayedGame>,
     entries: Vec<Entry>,
     /// The entries of every source and split.
     strata: BTreeMap<(Source, Split), Vec<u32>>,
@@ -537,7 +537,7 @@ impl Dataset {
         let games: usize = self
             .games
             .iter()
-            .map(|game| size_of::<Game64>() + game.moves.len() * size_of::<Move>())
+            .map(|game| size_of::<ReplayedGame>() + game.moves.len() * size_of::<Move>())
             .sum();
         texts + games + self.entries.len() * (size_of::<Entry>() + size_of::<u32>())
     }
@@ -572,11 +572,12 @@ pub fn parse_shard(shard: &Shard, text: &str) -> Result<Vec<Trajectory>, Dataset
 /// Returns whether an episode can start in the current position of a game under
 /// both draw policies.
 pub fn is_start(game: &Game) -> bool {
-    game.termination().is_none() && !CLAIMS.into_iter().any(|claim| game.can_claim_draw(claim))
+    // Automatic claims end more games than explicit ones, so this policy decides.
+    is_playable(game, DrawPolicy::AutoClaim)
 }
 
 /// Replays a trajectory.
-fn verify(trajectory: &Trajectory) -> Result<Game64, String> {
+fn verify(trajectory: &Trajectory) -> Result<ReplayedGame, String> {
     if trajectory.id != trajectory.content_id() {
         return Err("the identifier does not belong to the content".to_owned());
     }
@@ -609,7 +610,7 @@ fn verify(trajectory: &Trajectory) -> Result<Game64, String> {
     if last.ply as usize != game.moves().len() {
         return Err("moves after the last start must not be stored".to_owned());
     }
-    Ok(Game64 {
+    Ok(ReplayedGame {
         position,
         moves: game.moves().collect(),
     })

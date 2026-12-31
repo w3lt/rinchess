@@ -1,14 +1,14 @@
 //! Commands and their arguments.
 
+mod arguments;
+mod inspect;
 mod progress;
 
+use arguments::Arguments;
+use inspect::inspect;
 use progress::Progress;
-use rinchess_arena::agent::{Agent, Budget, GameContext, MoveLimits};
-use rinchess_arena::agents::uci::{OptionKind, UciAgent};
 use rinchess_arena::agents::{EngineIdentity, StandardFactory};
-use rinchess_arena::config::{
-    ConfigError, Experiment, LimitConfig, OptionList, ProcessConfig, UciConfig,
-};
+use rinchess_arena::config::{ConfigError, Experiment};
 use rinchess_arena::controller::VoidGame;
 use rinchess_arena::environment::utc_now;
 use rinchess_arena::estimate::Estimate;
@@ -17,13 +17,11 @@ use rinchess_arena::runner::{self, SessionEnd};
 use rinchess_arena::schedule::Schedule;
 use rinchess_arena::stats::Summary;
 use rinchess_arena::store::{Session, Store, StoreError, StoreWriter};
-use rinchess_core::{Color, Game};
 use rinchess_search::SearchControl;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::time::Duration;
 
 const HELP: &str = "\
@@ -119,44 +117,6 @@ impl From<StoreError> for CliError {
 impl From<io::Error> for CliError {
     fn from(error: io::Error) -> Self {
         Self::failure(error)
-    }
-}
-
-/// The arguments of one command. Each is taken once; what remains is an error.
-struct Arguments(Vec<String>);
-
-impl Arguments {
-    fn flag(&mut self, name: &str) -> bool {
-        let index = self.0.iter().position(|argument| argument == name);
-        index.map(|index| self.0.remove(index)).is_some()
-    }
-
-    fn option<T: FromStr>(&mut self, name: &str) -> Result<Option<T>, CliError> {
-        let Some(index) = self.0.iter().position(|argument| argument == name) else {
-            return Ok(None);
-        };
-        if index + 1 >= self.0.len() {
-            return Err(CliError::usage(format!("{name} needs a value")));
-        }
-        self.0.remove(index);
-        let value = self.0.remove(index);
-        match value.parse() {
-            Ok(value) => Ok(Some(value)),
-            Err(_) => Err(CliError::usage(format!(
-                "{value:?} is not a valid value for {name}"
-            ))),
-        }
-    }
-
-    /// Takes the only positional argument. Must be called last.
-    fn path(self, what: &str) -> Result<PathBuf, CliError> {
-        if let Some(unknown) = self.0.iter().find(|argument| argument.starts_with('-')) {
-            return Err(CliError::usage(format!("unknown option {unknown}")));
-        }
-        match <[String; 1]>::try_from(self.0) {
-            Ok([path]) => Ok(path.into()),
-            Err(_) => Err(CliError::usage(format!("expected exactly one {what}"))),
-        }
     }
 }
 
@@ -358,12 +318,7 @@ fn resume(mut arguments: Arguments) -> Result<Status, CliError> {
         .sessions
         .last()
         .map(|session| session.workers);
-    let is_timed = experiment
-        .config
-        .engines
-        .iter()
-        .any(|e| experiment.config.limits_of(e).is_timed());
-    if is_timed && last.is_some_and(|last| last != workers) {
+    if experiment.config.is_timed() && last.is_some_and(|last| last != workers) {
         eprintln!("Warning: another number of workers changes the conditions of timed games");
     }
     let writer = store.begin_session(Session::now(workers))?;
@@ -523,83 +478,6 @@ fn export(mut arguments: Arguments) -> Result<Status, CliError> {
             output.flush()?;
         }
     }
-    Ok(Status::Success)
-}
-
-fn inspect(mut arguments: Arguments) -> Result<Status, CliError> {
-    let args = match arguments.0.iter().position(|argument| argument == "--") {
-        Some(index) => {
-            let args = arguments.0.split_off(index + 1);
-            arguments.0.pop();
-            args
-        }
-        None => Vec::new(),
-    };
-    let command = std::path::absolute(arguments.path("executable")?)?;
-    let config = UciConfig {
-        name: "engine".to_owned(),
-        command,
-        args,
-        working_dir: None,
-        fingerprint_files: Vec::new(),
-        keep_alive: false,
-        limits: None,
-        options: OptionList::default(),
-        optional_options: OptionList::default(),
-    };
-    let limits = LimitConfig::Movetime { movetime_ms: 100 };
-    let timeouts = ProcessConfig::default();
-    let mut agent =
-        UciAgent::start(&config, timeouts, cancel_on_signals()?).map_err(CliError::failure)?;
-    let identity =
-        EngineIdentity::uci(&config, &agent, limits.to_string()).map_err(CliError::failure)?;
-    println!("Name:    {}", identity.program);
-    println!(
-        "Author:  {}",
-        identity.author.as_deref().unwrap_or("not given")
-    );
-    println!("SHA-256: {}", identity.binary_sha256);
-    println!("Options:");
-    for option in agent.options() {
-        let default = option.default().unwrap_or_default();
-        let details = match &option.kind {
-            OptionKind::Check { .. } => format!("check, default {default}"),
-            OptionKind::Spin { min, max, .. } => {
-                let bound = |bound: Option<i64>| bound.map_or("?".to_owned(), |b| b.to_string());
-                format!(
-                    "spin, default {default}, {} to {}",
-                    bound(*min),
-                    bound(*max)
-                )
-            }
-            OptionKind::Combo { values, .. } => {
-                format!("combo, default {default}, one of {}", values.join(", "))
-            }
-            OptionKind::Button => "button".to_owned(),
-            OptionKind::String { .. } => format!("string, default {default:?}"),
-        };
-        println!("  {}: {details}", option.name);
-    }
-    let context = GameContext {
-        game_id: "inspection",
-        color: Color::White,
-        seed: 0,
-        initial_fen: None,
-    };
-    let budget = Budget::Movetime(Duration::from_millis(100));
-    let limits = MoveLimits {
-        budget,
-        watchdog: Duration::from_secs(5),
-    };
-    let decision = agent
-        .new_game(&context)
-        .and_then(|()| agent.decide(&Game::new(), &limits))
-        .map_err(|error| CliError::failure(format!("test search: {error}")))?;
-    println!("Test search of 100 ms: {:?}", decision.action);
-    println!(
-        "  {}",
-        serde_json::to_string(&decision.info).unwrap_or_default()
-    );
     Ok(Status::Success)
 }
 

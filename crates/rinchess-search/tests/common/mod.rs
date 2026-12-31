@@ -108,15 +108,15 @@ pub fn random_game(fen: &str, plies: usize, rng: &mut Rng) -> Game {
 /// Whether the player to move can claim a draw with some intended move.
 pub fn can_claim_with_a_move(game: &Game) -> bool {
     let moves = game.position().legal_moves();
-    CLAIMS
+    DrawClaim::ALL
         .iter()
         .any(|&claim| moves.iter().any(|&mv| game.can_claim_draw_with(claim, mv)))
 }
 
-const CLAIMS: [DrawClaim; 2] = [DrawClaim::ThreefoldRepetition, DrawClaim::FiftyMoveRule];
-
 pub fn can_claim(game: &Game) -> bool {
-    CLAIMS.iter().any(|&claim| game.can_claim_draw(claim))
+    DrawClaim::ALL
+        .iter()
+        .any(|&claim| game.can_claim_draw(claim))
 }
 
 /// Checks that a principal variation is legal and that the position it leads

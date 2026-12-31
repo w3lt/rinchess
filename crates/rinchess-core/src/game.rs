@@ -76,6 +76,9 @@ pub enum DrawClaim {
 }
 
 impl DrawClaim {
+    /// Both claims, in the order in which everything in this project tries them.
+    pub const ALL: [Self; 2] = [Self::ThreefoldRepetition, Self::FiftyMoveRule];
+
     const fn termination(self) -> Termination {
         match self {
             Self::ThreefoldRepetition => Termination::ThreefoldRepetition,

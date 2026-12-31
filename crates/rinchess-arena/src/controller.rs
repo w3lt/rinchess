@@ -14,13 +14,10 @@ use crate::record::{
     RECORD_SCHEMA_VERSION, SideRecord, SideTotals, time_forfeit_result,
 };
 use crate::schedule::ScheduledGame;
-use rinchess_core::{Color, DrawClaim, Game, Move, Outcome};
+use rinchess_core::{Color, DrawClaim, Game, Move};
 use rinchess_search::SearchControl;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
-
-/// The order in which claims are tried, the same for everyone.
-const CLAIMS: [DrawClaim; 2] = [DrawClaim::ThreefoldRepetition, DrawClaim::FiftyMoveRule];
 
 /// Everything that defines one game.
 #[derive(Clone, Copy, Debug)]
@@ -128,11 +125,7 @@ impl Ending {
     /// The core ended the game.
     fn by_rules(game: &Game) -> Option<Self> {
         let termination = game.termination()?;
-        let result = match termination.outcome() {
-            Outcome::Win(color) => GameResult::win(color),
-            Outcome::Draw => GameResult::Draw,
-        };
-        Some(Self::new(result, termination.into()))
+        Some(Self::new(termination.outcome().into(), termination.into()))
     }
 
     /// A draw claim was accepted.
@@ -315,7 +308,7 @@ fn ending_before_move(
         return Some(ending);
     }
     if config.tournament.draw_policy == DrawPolicy::AutoClaim {
-        for claim in CLAIMS {
+        for claim in DrawClaim::ALL {
             if game.claim_draw(claim).is_ok() {
                 return Ending::by_claim(game, "arena".to_owned(), None);
             }

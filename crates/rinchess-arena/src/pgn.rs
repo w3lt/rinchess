@@ -19,8 +19,7 @@ const MAX_LINE_LENGTH: usize = 80;
 /// Fails if the record cannot be replayed.
 pub fn export(record: &GameRecord, config: &ExperimentConfig) -> Result<String, String> {
     let game = record.replay()?;
-    let opening = record.opening();
-    let mut start = opening;
+    let mut start = record.opening();
     start.moves.clear();
     let start = start.game()?.position().clone();
 
