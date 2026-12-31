@@ -2,7 +2,8 @@
 
 A file contains everything between the numbers of the native encoder and the chosen action, so
 the engine knows nothing about networks. It is exported from the same code that training runs.
-The packages of the dependency group ``onnx`` are needed. ``INFERENCE.md`` explains the format.
+The packages of the dependency group ``onnx`` are needed. ``ARCHITECTURE.md`` of the crate
+``rinchess-inference`` defines the format.
 """
 
 from rinchess_rl.inference.files import (

@@ -1,18 +1,17 @@
 r"""Turn agents of a run into files that the engine ``rinchess-agent`` plays.
 
-    python examples/export_agent.py results/runs/first --completed 50 --agents alpha1 beta1
-    python examples/export_agent.py results/runs/first --completed 50
+    uv run --locked --group onnx python examples/export_agent.py results/runs/first \
+        --completed 50 --agents alpha1 beta1
 
-The files are ``results/agents/first/alpha1-G50.onnx`` and so on. ``--completed`` is the number of
-completed generations. A run exports its agents at multiples of 10, and with an evaluation also at
-0 and at multiples of 25. The present agents have no export at any other number.
+Without ``--agents``, all are exported. The files are ``results/agents/first/alpha1-G50.onnx`` and
+so on.
+
+``--completed`` is the number of completed generations. A run exports its agents at multiples of
+10, and with an evaluation also at 0 and at multiples of 25. There are no agents of other numbers.
 
 Each file is compared with PyTorch before it is written. The first agent of a design takes much
 longer than the others, because its network is exported. The result is kept in ``--templates``,
 which can be deleted. The run is only read.
-
-This needs the packages of the group ``onnx``: ``uv sync --locked --group onnx``, and then the
-extension has to be built again.
 """
 
 import argparse
@@ -40,7 +39,7 @@ def main() -> None:
     try:
         from rinchess_rl.inference import ExportError, TemplateCache, export_agents
     except ModuleNotFoundError as error:
-        raise SystemExit(f"{error.name} is missing: uv sync --locked --group onnx") from None
+        raise SystemExit(f"{error.name} is missing: use uv run --locked --group onnx") from None
     directory = options.directory.resolve()
     output = options.output or RESULTS / "agents" / directory.name
     for place in (output, options.templates):

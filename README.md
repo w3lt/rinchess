@@ -50,10 +50,11 @@ rinchess/
 │   ├── rinchess-core/          the chess environment
 │   ├── rinchess-arena/         the tournament runner `rinchess-arena`
 │   ├── rinchess-datagen/       the generator of starting positions for learning
+│   ├── rinchess-inference/     trained agents as UCI engines, empty unless enabled
 │   ├── rinchess-python/        Python bindings, empty unless enabled
 │   ├── rinchess-rl/            episodes, tensors, and datasets
 │   ├── rinchess-search/        search, evaluation, and the benchmark runner
-│   └── rinchess-uci/           the UCI executable `rinchess`
+│   └── rinchess-uci/           the UCI executable `rinchess`, and a library for UCI
 ├── benchmarks/
 │   ├── README.md               method and interpretation
 │   ├── positions/              versioned research positions
@@ -67,7 +68,8 @@ rinchess/
 ```
 
 `rinchess-uci` and `rinchess-arena` depend on `rinchess-search`, and all of them on
-`rinchess-core`. `rinchess-rl` depends only on the core. The design is explained in one
+`rinchess-core`. `rinchess-rl` depends only on the core, and `rinchess-inference` on
+`rinchess-rl` and `rinchess-uci`. The design is explained in one
 document per crate, and four for the Python package:
 
 - [crates/rinchess-core/ARCHITECTURE.md](crates/rinchess-core/ARCHITECTURE.md),
@@ -77,6 +79,8 @@ document per crate, and four for the Python package:
   with the tournament rules and the statistics,
 - [crates/rinchess-rl/ARCHITECTURE.md](crates/rinchess-rl/ARCHITECTURE.md), with the
   episodes, the tensor contract, and the dataset format,
+- [crates/rinchess-inference/ARCHITECTURE.md](crates/rinchess-inference/ARCHITECTURE.md),
+  with the files of exported agents and how they are evaluated,
 - [training/ARCHITECTURE.md](training/ARCHITECTURE.md), with the networks,
   [training/LEARNING.md](training/LEARNING.md), with the learner,
 - [training/REPLAY.md](training/REPLAY.md), with starts and replay memories, and
@@ -121,6 +125,22 @@ UCI cannot express draw claims. If a draw can be claimed and nothing better is
 available, the engine says so in an `info string` and still sends a move; most
 GUIs then declare the draw by themselves. Pondering, MultiPV, `go searchmoves`,
 and `go mate` are not supported, and using them is reported.
+
+## Playing against a trained agent
+
+`rinchess-agent` plays an agent of a training run as a UCI engine:
+
+```sh
+cargo build --release -p rinchess-inference --features runtime
+cd training
+uv run --locked --group onnx python examples/export_agent.py results/runs/first \
+    --completed 50 --agents alpha1
+../target/release/rinchess-agent results/agents/first/alpha1-G50.onnx
+```
+
+In a GUI, choose `rinchess-agent` as the command and the file as its argument. The first build
+downloads ONNX Runtime. The agent evaluates its network once for each move and does not search, so limits
+of time change nothing. `Threads` is the only option.
 
 ## Running experiments
 
@@ -193,13 +213,15 @@ The search crate's API is shown in its
 
 Stable Rust with edition 2024 is required. The engine and its libraries have no
 external runtime dependencies. The arena uses a few common crates, for file
-formats, checksums, and process control, and needs a Unix system. Once built,
-nothing accesses the network.
+formats, checksums, and process control, and needs a Unix system. Only
+`rinchess-agent` needs more, ONNX Runtime, and is not built without its feature.
+Once built, nothing accesses the network.
 
 ```sh
 cargo build --workspace --release
 cargo test --workspace
 cargo test --workspace --release
+cargo test -p rinchess-inference --features runtime    # downloads ONNX Runtime once
 ```
 
 The default suite takes seconds. It includes perft up to 20 million nodes per

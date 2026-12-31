@@ -114,7 +114,8 @@ reports/<round>/      tables and games of an evaluated run for people. Can be ma
 A name contains C and random digits of the system, so a new attempt never meets an old file.
 Documents are strict JSON without repeated names. Tensors and memories are plain numbers with a
 table of their types and shapes, so reading them cannot run code. Exports are files of
-`save_exported`, and `load_exported` reads them. The manifest lists size and SHA-256 of each file.
+`save_exported`, and `load_exported` reads them. `examples/export_agent.py` turns them into engines, see
+[README.md](README.md#agents-as-engines). The manifest lists size and SHA-256 of each file.
 Both are compared before a file is used. Links, other files, and other names are errors.
 
 **Checksums find damage, not intention.** Whoever can write to the directory can also write right
