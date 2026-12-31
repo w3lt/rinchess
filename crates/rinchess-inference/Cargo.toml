@@ -1,0 +1,43 @@
+[package]
+name = "rinchess-inference"
+description = "Plays trained agents: a library for batches and the UCI executable `rinchess-agent`."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Without `runtime` the crate is empty, so the workspace builds, tests, and links without
+# ONNX Runtime. With it, the build downloads that library once.
+[features]
+runtime = ["dep:ort", "dep:rayon", "dep:rinchess-core", "dep:rinchess-rl", "dep:rinchess-uci", "dep:serde", "dep:serde_json"]
+# NVIDIA GPUs. Never tested on one.
+cuda = ["runtime", "ort/cuda"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# A release candidate, whose interface changes. Only `runtime.rs` uses it.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-22", "copy-dylibs", "download-binaries", "std", "tls-rustls"], optional = true }
+rayon = { version = "1.12.0", optional = true }
+rinchess-core = { path = "../rinchess-core", optional = true }
+rinchess-rl = { path = "../rinchess-rl", optional = true }
+rinchess-uci = { path = "../rinchess-uci", optional = true }
+serde = { version = "1.0.230", features = ["derive"], optional = true }
+serde_json = { version = "1.0.157", optional = true }
+
+[lib]
+bench = false
+
+[[bin]]
+name = "rinchess-agent"
+path = "src/main.rs"
+required-features = ["runtime"]
+bench = false
+
+[[test]]
+name = "agent"
+required-features = ["runtime"]
+
+[[test]]
+name = "protocol"
+required-features = ["runtime"]

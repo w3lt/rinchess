@@ -153,24 +153,24 @@ understood are reported and skipped; `rinchess_uci::position::set_up(Option<&str
   `set_threads(&mut self, NonZeroUsize) -> Result<(), Error>`
 - `Evaluation { values: Vec<f32>, best: Option<usize> }`: a value for each candidate, and the index of the best.
 
-- [ ] The fixture is a one-block network with random weights and the metadata of an agent, and `tiny.json` has games as moves in UCI notation
+- [x] The fixture is a one-block network with random weights and the metadata of an agent, and `tiny.json` has games as moves in UCI notation
   with values and actions from PyTorch, including castling, en passant, promotion, and repetition. A test in Python
   compares the committed file with the present code, so it cannot become outdated silently.
-- [ ] Tests: the games alone and in batches of 1, 8, 32, and 128 with different sizes mixed; `max_boards` changes nothing;
+- [x] Tests: the games alone and in batches of 1, 8, 32, and 128 with different sizes mixed; `max_boards` changes nothing;
   no boards, finished games, and boards with too much history; and files with another format, version, contract,
   input, or perspective, without metadata, or that are no ONNX are refused with messages that name the reason.
-- [ ] Implement. Padding is `ObservationBatch::of`; relations run in a pool of `threads`. `runtime.rs` is the only module that
+- [x] Implement. Padding is `ObservationBatch::of`; relations run in a pool of `threads`. `runtime.rs` is the only module that
   names `ort`, and checks names, types, and fixed sizes of the inputs. Commit.
 
 ### Task 6: The program `rinchess-agent`
 
 **Files:** Create `src/{session,main}.rs`, `tests/protocol.rs`.
 
-- [ ] Tests with the real executable: the handshake names agent and generation; moves of `tiny.json`; `info string value`;
+- [x] Tests with the real executable: the handshake names agent and generation; moves of `tiny.json`; `info string value`;
   one `bestmove` for each `go`; `go infinite` waits; another `go`, `position`, `quit`, and the end of the input while it
   waits; mate and stalemate give `0000`; a draw with legal moves gives a legal move; `Threads` with good and
   bad values; a file that cannot be used ends with an error before anything is printed; `--help`.
-- [ ] Implement in one thread: `go` computes at once, and an infinite one keeps its answer until `stop`. Commit.
+- [x] Implement in one thread: `go` computes at once, and an infinite one keeps its answer until `stop`. Commit.
 
 ### Task 7: The whole way, and documents
 
