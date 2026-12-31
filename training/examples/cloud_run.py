@@ -53,12 +53,13 @@ from rinchess_rl.checkpoint import (
     PublicationError,
     StateError,
 )
-from rinchess_rl.checkpoint.evaluations import REPORTS
-from rinchess_rl.checkpoint.session import check_identity, evaluation_of
+from rinchess_rl.checkpoint.identity import check_identity, evaluation_of
+from rinchess_rl.checkpoint.reports import REPORTS
 from rinchess_rl.evaluation import RunEvaluation, pilot_evaluation, smoke_evaluation
 from rinchess_rl.population import PopulationConfig, pilot8_config, smoke8_config
 from rinchess_rl.population.manifest import source_versions
 from rinchess_rl.precision import describe_gpu, describe_precision
+from rinchess_rl.strict import loads
 
 LIMIT = 1_000
 """After how many generations a new run is complete, as in all runs of ``pilot8``."""
@@ -168,7 +169,9 @@ def differences(one: Any, two: Any, place: str = "") -> list[str]:
         for name in sorted({*one, *two}, key=str):
             inner = f"{place}.{name}" if place else str(name)
             if name not in one or name not in two:
-                found.append(f"{inner} is only in {'the new run' if name in two else 'reference'}")
+                found.append(
+                    f"{inner} is only in {'the new run' if name in two else 'the reference'}"
+                )
             else:
                 found += differences(one[name], two[name], inner)
         return found
@@ -475,7 +478,9 @@ def start(options: argparse.Namespace) -> None:
     if options.reference is None:
         print("NOT COMPARED with the run.json of an earlier run, as you asked")
     else:
-        wrong = compare_reference(json.loads(options.reference.read_text()), config, evaluation)
+        wrong = compare_reference(
+            loads(options.reference.read_bytes(), str(options.reference)), config, evaluation
+        )
         if wrong:
             raise SystemExit("\n  ".join(["this would be another experiment:", *wrong]))
         print(f"equal to {options.reference} apart from the seed and the device")

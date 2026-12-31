@@ -18,7 +18,7 @@ from checkpoint_child import SMALL  # noqa: E402
 from cloud_run import Clock, Limits, compare_reference  # noqa: E402
 from evaluation_child import protocol  # noqa: E402
 from rinchess_rl.checkpoint import Backups, Lease, ManagedRun, inspect, verify  # noqa: E402
-from rinchess_rl.checkpoint.session import identity_document  # noqa: E402
+from rinchess_rl.checkpoint.identity import identity_document  # noqa: E402
 from rinchess_rl.evaluation import Cadence, RunEvaluation, pilot_evaluation  # noqa: E402
 from rinchess_rl.population import pilot8_config, smoke8_config  # noqa: E402
 
@@ -253,6 +253,17 @@ def test_a_wrong_reference_begins_nothing(place: Path, capsys: pytest.CaptureFix
     assert "another experiment" in capsys.readouterr().out
     assert not (place / "run").exists()
     assert not (place / "backups").exists()
+
+
+@pytest.mark.parametrize("text", ["{", "[]", "3", '{"a": NaN}'])
+def test_a_damaged_reference_begins_nothing(
+    place: Path, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    path = place / "run.json"
+    path.write_text(text)
+    assert program(place, "start", "--reference", str(path)) == 1
+    assert "run.json" in capsys.readouterr().out
+    assert not (place / "run").exists()
 
 
 def test_a_request_ends_a_session(
