@@ -17,7 +17,8 @@ longer than a test.
 | `evaluation.play` | playing pairs with frozen agents |
 | `evaluation.results` | what is stored about a pair, and playing it again by the rules |
 | `evaluation.score`, `evaluation.pgn`, `evaluation.report` | counting, notation, and files for people |
-| `checkpoint.evaluations` | pending work, agents from exports, and reports of a stored run |
+| `checkpoint.rounds`, `checkpoint.contestants` | the due and pending work of a stored run, and agents from its exports |
+| `checkpoint.evaluations`, `checkpoint.reports` | playing pending work, and reports that can be made again |
 | `checkpoint.exhibitions` | games to watch that count for nothing |
 
 The package `evaluation` knows nothing about directories, and `checkpoint` uses it.
