@@ -26,7 +26,6 @@ from typing import Any
 
 import device_check  # Also forbids moving operations to the CPU silently.
 import torch
-from device_check import is_virtual_mac
 from learner_check import (
     CHANGE_TOLERANCE,
     MOMENT_TOLERANCE,
@@ -48,6 +47,7 @@ from rinchess_rl.checkpoint import (
 from rinchess_rl.checkpoint.randomness import capture_random
 from rinchess_rl.checkpoint.snapshot import Snapshot, read_snapshot, snapshot_differences
 from rinchess_rl.learning import Learner
+from rinchess_rl.machine import is_virtual_mac
 from rinchess_rl.model import ModelInputs
 from rinchess_rl.population import (
     Population,

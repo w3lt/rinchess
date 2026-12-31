@@ -10,8 +10,6 @@ import argparse
 import copy
 import math
 import os
-import subprocess
-import sys
 
 # Unsupported operations must fail instead of moving to the CPU silently. PyTorch reads
 # this when it is imported.
@@ -22,6 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 from rinchess_rl import Ablation, Observation, Start, VectorChessEnv, pair_features
+from rinchess_rl.machine import is_virtual_mac
 from rinchess_rl.precision import use_full_precision
 from rinchess_rl.tensors import model_inputs, pair_channels, share
 from torch import Tensor, nn
@@ -149,16 +148,8 @@ def is_known_defect(kind: str, batch: int, errors: LinearErrors) -> bool:
     There, ``nn.Linear`` ignores its bias for batches larger than 1. Its gradients are
     correct. Any other error, device, or batch is something new.
     """
-    return kind == "mps" and batch > 1 and errors.is_only_the_bias_missing and is_virtual_mac()
-
-
-def is_virtual_mac() -> bool:
-    """Return whether this is a macOS guest in a virtual machine."""
-    if sys.platform != "darwin":
-        return False
-    command = ["/usr/sbin/sysctl", "-n", "kern.hv_vmm_present"]
-    found = subprocess.run(command, capture_output=True, text=True, check=False)
-    return found.stdout.strip() == "1"
+    is_usual = kind == "mps" and batch > 1 and errors.is_only_the_bias_missing
+    return is_usual and bool(is_virtual_mac())
 
 
 class Probe(nn.Module):
