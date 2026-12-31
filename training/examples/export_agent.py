@@ -18,7 +18,7 @@ import argparse
 from pathlib import Path
 
 from checkpoint_run import additional, require_ignored
-from rinchess_rl.checkpoint import BusyError, StateError
+from rinchess_rl.checkpoint import BusyError
 
 RESULTS = Path("results")
 
@@ -47,7 +47,7 @@ def main() -> None:
     cache = TemplateCache(options.templates)
     try:
         paths = export_agents(directory, options.completed, options.agents, output, cache)
-    except (BusyError, StateError, ExportError) as error:
+    except (BusyError, ValueError, ExportError) as error:  # ``StateError`` is a ``ValueError``.
         raise SystemExit(f"{type(error).__name__}: {error}") from None
     for path in paths:
         print(path)

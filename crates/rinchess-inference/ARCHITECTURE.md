@@ -105,6 +105,8 @@ Parsing commands is the work of `rinchess-uci`, whose library both engines use.
 The crate is empty without the feature `runtime`, so other builds of the workspace neither download nor link
 ONNX Runtime. With it, the first build downloads the library, about 80 MB, and links it into the program.
 
+The download uses `aws-lc-sys`, whose C code is compiled, so a C compiler is needed.
+
 A release build on a Mac also needs a part of Clang, see `build.rs`.
 
 ## Tests
@@ -115,3 +117,9 @@ makes these files, and a test in Python fails if they are outdated.
 
 `training/tests/test_inference_engine.py` compares whole games of the program with PyTorch, for the three
 networks of the real size.
+
+## What is not known
+
+- Everything was measured and tested on a Mac with Apple silicon. Linux, Google Colab, and CUDA are untested.
+- All networks so far were untrained. If the values of a trained agent differ from PyTorch by more than the
+  limits, the export fails. Then the reason has to be found, and the limits stay as they are.

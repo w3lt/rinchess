@@ -6,7 +6,6 @@ use ort::inputs;
 use ort::logging::LogLevel;
 use ort::session::Session;
 use ort::session::builder::AutoDevicePolicy;
-
 use ort::value::{Outlet, TensorElementType, TensorRef, ValueType};
 use rinchess_rl::encode::CONTEXT_SIZE;
 use std::num::NonZeroUsize;

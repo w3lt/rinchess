@@ -69,8 +69,8 @@ rinchess/
 
 `rinchess-uci` and `rinchess-arena` depend on `rinchess-search`, and all of them on
 `rinchess-core`. `rinchess-rl` depends only on the core, and `rinchess-inference` on
-`rinchess-rl` and `rinchess-uci`. The design is explained in one
-document per crate, and four for the Python package:
+`rinchess-rl` and `rinchess-uci`. The design is explained in one document per crate, and
+four for the Python package:
 
 - [crates/rinchess-core/ARCHITECTURE.md](crates/rinchess-core/ARCHITECTURE.md),
 - [crates/rinchess-search/ARCHITECTURE.md](crates/rinchess-search/ARCHITECTURE.md),
