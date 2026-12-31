@@ -13,6 +13,7 @@ from rinchess_rl.model import ModelConfig, build_model, parameter_count, prepare
 from rinchess_rl.model import influence as influence_module  # noqa: E402
 from rinchess_rl.model.influence import Influence, gated_sum, side_masks  # noqa: E402
 from rinchess_rl.model.layers import attend, initialize  # noqa: E402
+from rinchess_rl.population.probes import GROUPS, influence_report  # noqa: E402
 
 DIRECT = preset("tiny", decoder="direct")
 ALLOCATIONS = [(8, 0, 0), (4, 2, 2), (0, 4, 4)]
@@ -252,3 +253,11 @@ def test_any_number_of_global_tokens(tokens: int) -> None:
     inputs = prepare(ordinary()[1], config, perspective="actor")
     assert model.encode(inputs).globals.shape == (8, tokens, 64)
     assert torch.isfinite(model(inputs)).all()
+
+
+def test_a_report_knows_the_groups_of_every_number_of_heads() -> None:
+    config = preset("tiny", heads=4, influence_heads=(2, 1, 1))
+    model = build_model(config, seed=0)
+    rows = influence_report(model, prepare(ordinary()[1], config, perspective="actor"))
+    assert {one["heads"] for one in rows} == set(GROUPS)
+    assert {one["block"] for one in rows} == set(range(config.blocks))
