@@ -29,7 +29,7 @@ from rinchess_rl.population import (  # noqa: E402
     smoke_config,
 )
 from rinchess_rl.population.parallel import LearningError  # noqa: E402
-from rinchess_rl.population.runner import fingerprint  # noqa: E402
+from rinchess_rl.population.weights import fingerprint  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("one_thread")
 

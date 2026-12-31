@@ -198,7 +198,7 @@ fn ablate(mut arguments: impl Iterator<Item = String>) -> Result<(), String> {
     let positions = positions::load(&common.positions)?;
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
-    for (name, text) in ablation::run(&plan, &positions, &common.evaluator)? {
+    for (name, text) in ablation::run(&plan, &common.positions, &positions, &common.evaluator)? {
         write(&directory.join(name), &text)?;
     }
     Ok(())

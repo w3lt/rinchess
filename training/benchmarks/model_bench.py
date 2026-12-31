@@ -30,6 +30,7 @@ import numpy as np
 import torch
 from bench import mixed, resident, show, table
 from rinchess_rl import Observation, Start, VectorChessEnv, _native
+from rinchess_rl.machine import processor
 from rinchess_rl.model import (
     ModelInputs,
     QNetwork,
@@ -383,14 +384,6 @@ def main() -> None:
         variants("Ablations", device, seconds, options.batch, changes)
     if FAILURES:
         raise SystemExit("not everything was measured:\n" + "\n".join(FAILURES))
-
-
-def processor() -> str:
-    """Return the name of the processor, which says whether it is virtual."""
-    if sys.platform != "darwin":
-        return platform.machine()
-    command = ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]
-    return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip()
 
 
 if __name__ == "__main__":

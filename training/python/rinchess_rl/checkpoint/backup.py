@@ -38,11 +38,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any, Self
 
-from rinchess_rl.checkpoint.bundle import check_bundle
-from rinchess_rl.checkpoint.evaluations import REPORTS
-from rinchess_rl.checkpoint.files import names_in, read_file, sync_directory, write_new
+from rinchess_rl.checkpoint.bundle import MANIFEST, check_bundle
+from rinchess_rl.checkpoint.files import names_in, read_file, sha256_of, sync_directory, write_new
+from rinchess_rl.checkpoint.history import DIRECTORIES, HEAD, IDENTITY, read_history
 from rinchess_rl.checkpoint.records import Commit, Reference, head_bytes
-from rinchess_rl.checkpoint.store import HEAD, IDENTITY, RunStore, read_history
+from rinchess_rl.checkpoint.reports import REPORTS
+from rinchess_rl.checkpoint.store import RunStore
 from rinchess_rl.strict import StateError, dumps, items, loads, record, table, versions
 
 FORMAT, VERSION = "rinchess-run-backup", 1
@@ -149,14 +150,14 @@ class Receipt:
             "created": self.created,
             "about": dict(self.about),
         }
-        return dumps({"receipt": content, "sha256": _digest(dumps(content))})
+        return dumps({"receipt": content, "sha256": sha256_of(dumps(content))})
 
     @classmethod
     def from_bytes(cls, data: bytes) -> Self:
         """Read the result of ``to_bytes``. Raises ``StateError`` for anything else."""
         label = "a receipt"
         whole = record(loads(data, label), label, receipt=dict, sha256=str)
-        if _digest(dumps(whole["receipt"])) != whole["sha256"]:
+        if sha256_of(dumps(whole["receipt"])) != whole["sha256"]:
             raise StateError("the checksum of the receipt is wrong")
         found = record(
             whole["receipt"],
@@ -527,18 +528,14 @@ def _names(receipts: Iterable[Receipt]) -> list[str]:
     return [f"{one.id} (C = {one.completed})" for one in receipts]
 
 
-def _digest(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
 def _reports(directory: Path) -> dict[str, str]:
     """Return the hash of the manifest of each report, which names those of its files."""
     place = directory / REPORTS
     found = {}
     for name in sorted(names_in(place)) if place.is_dir() else []:
-        path = place / name / "manifest.json"
+        path = place / name / MANIFEST
         if path.is_file():
-            found[name] = _digest(path.read_bytes())
+            found[name] = sha256_of(path.read_bytes())
     return found
 
 
@@ -624,7 +621,7 @@ def _copy(source: Path, pack: Pack, target: Path | None) -> None:
 
 def _build(place: Path, receipt: Receipt, packs: Path) -> None:
     """Make the directory of a run from packs that are known to be right, and check all of it."""
-    for name in ("commits", "events", "snapshots", "exports", "staging"):
+    for name in DIRECTORIES:
         (place / name).mkdir(parents=True)
     for pack in receipt.packs:
         with tarfile.open(packs / pack.name, "r:gz" if pack.snapshot is None else "r:") as archive:

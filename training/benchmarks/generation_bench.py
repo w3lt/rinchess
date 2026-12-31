@@ -40,6 +40,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from bench_report import describe_host, unsuitable, write
 from costs import Costs
 from costs import markdown as cost_lines
 from rinchess_rl.checkpoint import Backups, ManagedRun, verify
@@ -47,7 +48,7 @@ from rinchess_rl.evaluation import Cadence, RunEvaluation, pilot_evaluation
 from rinchess_rl.population import PopulationConfig, pilot8_config
 from rinchess_rl.population.telemetry import device_peaks
 from rinchess_rl.precision import query_gpu, require_full_precision
-from update_bench import describe_host, empty_cache, unsuitable, write
+from update_bench import empty_cache
 from update_fixtures import state_digest, state_sketch
 
 # `update_fixtures` has added the examples to the path.

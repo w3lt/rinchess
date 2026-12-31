@@ -58,10 +58,7 @@ pub fn write_all(store: &Store) -> Result<Summary, StoreError> {
         };
         let mut file = io::BufWriter::new(std::fs::File::create(&path).map_err(failed)?);
         export(store, format, &mut file)?;
-        file.flush().map_err(|error| StoreError::Io {
-            path: path.clone(),
-            error,
-        })?;
+        file.flush().map_err(failed)?;
     }
     Ok(summary)
 }

@@ -6,7 +6,6 @@ later can differ in the last bits with another version, number of threads, or ch
 
 import os
 import platform
-import subprocess
 import sys
 from functools import cache
 from typing import Any
@@ -16,6 +15,7 @@ import torch
 from rinchess_rl import _native
 from rinchess_rl.env import default_workers
 from rinchess_rl.learning.agent import POLICY_VERSION
+from rinchess_rl.machine import processor
 from rinchess_rl.population.config import POPULATION_VERSION
 from rinchess_rl.population.manifest import source_versions
 from rinchess_rl.population.policy import SAMPLER_VERSION
@@ -49,15 +49,6 @@ _PINNED = (
     "processor",
 )
 """What must be equal too if equal bits were promised."""
-
-
-@cache
-def _processor() -> str:
-    if sys.platform == "darwin":
-        command = ["sysctl", "-n", "machdep.cpu.brand_string"]
-        done = subprocess.run(command, capture_output=True, text=True, check=False)
-        return done.stdout.strip() or platform.processor()
-    return platform.processor() or platform.machine()
 
 
 @cache
@@ -99,7 +90,7 @@ def describe_environment(
         "is_deterministic": torch.are_deterministic_algorithms_enabled(),
         "is_release_build": _native.IS_RELEASE_BUILD,
         "system": platform.platform(),
-        "processor": _processor(),
+        "processor": processor(),
         "is_virtual_mac": versions["is_virtual_mac"],
         "mps_fallback": os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK"),
         "package": versions["packages"]["rinchess-rl"],

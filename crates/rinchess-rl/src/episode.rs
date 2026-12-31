@@ -12,9 +12,6 @@ use rinchess_core::{
 use std::collections::VecDeque;
 use std::fmt;
 
-/// The order in which claims are tried, the same as in the arena.
-pub const CLAIMS: [DrawClaim; 2] = [DrawClaim::ThreefoldRepetition, DrawClaim::FiftyMoveRule];
-
 /// What happens with draws that a player has to claim.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DrawPolicy {
@@ -445,7 +442,7 @@ impl Episode {
     /// chess, then automatic claims, then the limit of the length.
     fn resolve(&mut self) -> Status {
         if self.game.termination().is_none() && self.rules.draw_policy == DrawPolicy::AutoClaim {
-            for claim in CLAIMS {
+            for claim in DrawClaim::ALL {
                 if self.game.claim_draw(claim).is_ok() {
                     break;
                 }
@@ -465,7 +462,11 @@ impl Episode {
 /// Returns whether an episode without a limit goes on here, like
 /// [`Episode::status`] after the same moves.
 pub(crate) fn is_playable(game: &Game, policy: DrawPolicy) -> bool {
-    let is_claimed = || CLAIMS.iter().any(|&claim| game.can_claim_draw(claim));
+    let is_claimed = || {
+        DrawClaim::ALL
+            .iter()
+            .any(|&claim| game.can_claim_draw(claim))
+    };
     game.termination().is_none() && !(policy == DrawPolicy::AutoClaim && is_claimed())
 }
 

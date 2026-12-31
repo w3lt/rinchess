@@ -1,6 +1,5 @@
 //! Formatting of search results as UCI messages.
 
-use rinchess_core::DrawClaim;
 use rinchess_search::{Decision, Iteration, Score, ScoreValue};
 
 /// Formats a score. The protocol counts mates in moves of the mating side, not
@@ -34,19 +33,11 @@ pub(crate) fn iteration(iteration: &Iteration) -> String {
 
 /// Tells the user about a draw claim, which the protocol cannot express.
 pub(crate) fn claim(decision: Decision) -> Option<String> {
-    let name = |claim| match claim {
-        DrawClaim::ThreefoldRepetition => "threefold repetition",
-        DrawClaim::FiftyMoveRule => "the fifty-move rule",
-    };
     match decision {
         Decision::Play(_) => None,
-        Decision::ClaimDraw(claim) => Some(format!(
-            "info string a draw can be claimed by {}",
-            name(claim)
-        )),
+        Decision::ClaimDraw(claim) => Some(format!("info string a draw can be claimed by {claim}")),
         Decision::ClaimDrawWith(claim, mv) => Some(format!(
-            "info string a draw can be claimed with {mv} by {}",
-            name(claim)
+            "info string a draw can be claimed with {mv} by {claim}"
         )),
     }
 }

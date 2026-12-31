@@ -6,7 +6,6 @@ source as it is, and what they write does not depend on it any more.
 """
 
 import copy
-import hashlib
 import os
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
@@ -21,40 +20,31 @@ from rinchess_rl.checkpoint.bundle import (
     read_bundle,
     read_manifest,
 )
+from rinchess_rl.checkpoint.candidates import Candidate, survey
+from rinchess_rl.checkpoint.contestants import verify_rounds
 from rinchess_rl.checkpoint.control import Control, ControlError
-from rinchess_rl.checkpoint.evaluations import (
-    carried_results,
-    damaged_reports,
-    needed_exports,
-    reports_in,
-    require_exports,
-    verify_rounds,
-)
 from rinchess_rl.checkpoint.exports import draft_export
-from rinchess_rl.checkpoint.files import read_file
-from rinchess_rl.checkpoint.records import Commit, Reference
-from rinchess_rl.checkpoint.retention import is_historical
-from rinchess_rl.checkpoint.session import (
-    check_identity,
-    checked_draft,
-    evaluated_content,
-    evaluation_of,
-    identity_document,
-)
-from rinchess_rl.checkpoint.snapshot import Snapshot, read_snapshot
-from rinchess_rl.checkpoint.store import (
-    CARRIED,
-    Candidate,
-    Published,
-    RunStore,
+from rinchess_rl.checkpoint.files import read_file, sha256_of
+from rinchess_rl.checkpoint.history import (
     inherited_results,
-    new_id,
     read_commit,
     read_event,
     read_identity,
     reader_lock,
-    survey,
 )
+from rinchess_rl.checkpoint.identity import (
+    check_identity,
+    evaluated_content,
+    evaluation_of,
+    identity_document,
+)
+from rinchess_rl.checkpoint.records import Commit, Reference
+from rinchess_rl.checkpoint.reports import damaged_reports, reports_in
+from rinchess_rl.checkpoint.retention import is_historical
+from rinchess_rl.checkpoint.rounds import carried_results, needed_exports, require_exports
+from rinchess_rl.checkpoint.session import checked_draft
+from rinchess_rl.checkpoint.snapshot import Snapshot, read_snapshot
+from rinchess_rl.checkpoint.store import CARRIED, Published, RunStore, new_id
 from rinchess_rl.evaluation.definition import RunEvaluation
 from rinchess_rl.population.config import PopulationConfig
 from rinchess_rl.population.runner import Population
@@ -166,15 +156,7 @@ def recover(source: Path, target: Path, selector: str, reason: str, **options: A
             commit.control,
             pins={n: text for n, text in commit.control.pins.items() if n == commit.snapshot.id},
         )
-        head = {name: value for name, value in manifest.items() if name != "files"}
-        order = [row["path"] for row in manifest["files"]]
-
-        def check(directory: Path, reference: Reference) -> None:
-            if reference != commit.snapshot:
-                raise StateError("the copied snapshot has another checksum")
-            check_bundle(directory, reference)
-
-        draft = Draft(commit.snapshot.id, head, {name: [files[name]] for name in order}, check)
+        draft = _copy(commit.snapshot, manifest, files)
     identity = identity_document(config, "recovery", receipt=receipt, evaluation=evaluation)
     export = None
     if evaluation is None and is_historical(commit.completed):
@@ -307,7 +289,7 @@ def _exports_by_manifest(
     for place in sorted((source / "exports").iterdir()):
         try:
             data = read_file(place / MANIFEST, MANIFEST_LIMIT)
-            reference = Reference(place.name, hashlib.sha256(data).hexdigest())
+            reference = Reference(place.name, sha256_of(data))
             manifest = read_manifest(place, reference)
         except (OSError, StateError):
             continue
@@ -321,6 +303,8 @@ def _exports_by_manifest(
 
 
 def _copy(reference: Reference, manifest: Mapping[str, Any], files: Mapping[str, bytes]) -> Draft:
+    """Return a bundle of another run that has to be the same in every byte."""
+
     def check(directory: Path, found: Reference) -> None:
         if found != reference:
             raise StateError(f"the copy of {reference.id} has another checksum")

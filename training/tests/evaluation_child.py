@@ -17,7 +17,7 @@ import numpy as np
 import torch
 from checkpoint_child import die, seed_everything
 from eight_cases import small8
-from rinchess_rl.checkpoint import ManagedRun, evaluations, use_strict_profile
+from rinchess_rl.checkpoint import ManagedRun, contestants, reports, use_strict_profile
 from rinchess_rl.evaluation import Cadence, RunEvaluation, smoke_evaluation
 from rinchess_rl.population.collect import NetworkActor
 from rinchess_rl.replay import GameRules
@@ -73,7 +73,7 @@ def work(
             die()
 
     if is_greedy:
-        setattr(evaluations, "NetworkActor", Greedy)  # noqa: B010
+        setattr(contestants, "NetworkActor", Greedy)  # noqa: B010
     options: dict[str, Any] = {"workers": 1, "step": step, "reserve": 0}
     if action == "create":
         seed_everything()
@@ -88,14 +88,14 @@ def work(
         )
     else:
         run = ManagedRun.resume(Path(directory), **options)
-    write = evaluations._write_report
+    write = reports._write_report
 
     def write_or_die(*arguments: Any) -> None:
         if run.completed == completed and kill == "report":
             die()
         write(*arguments)
 
-    setattr(evaluations, "_write_report", write_or_die)  # noqa: B010
+    setattr(reports, "_write_report", write_or_die)  # noqa: B010
     with run:
         while True:
             if has_evaluation:

@@ -310,28 +310,6 @@ pub fn rows(
 }
 
 impl ActionCode {
-    /// Returns the five numbers in the order of the tensor contract.
-    pub const fn fields(self) -> [u8; 5] {
-        [
-            self.kind,
-            self.claim_rule,
-            self.from,
-            self.to,
-            self.promotion,
-        ]
-    }
-
-    /// Reads the result of [`fields`](Self::fields).
-    pub const fn from_fields([kind, claim_rule, from, to, promotion]: [u8; 5]) -> Self {
-        Self {
-            kind,
-            claim_rule,
-            from,
-            to,
-            promotion,
-        }
-    }
-
     /// Returns the move that was played, whose player sees the board reflected or
     /// not, or `None` for claims and impossible numbers.
     pub fn played(self, is_reflected: bool) -> Option<MoveCode> {

@@ -4,7 +4,7 @@
 //! `ARCHITECTURE.md`. Changing a number or an order requires a new
 //! [`CONTRACT_VERSION`].
 
-use crate::episode::{CLAIMS, DrawPolicy, Episode, EpisodeAction, Status};
+use crate::episode::{DrawPolicy, Episode, EpisodeAction, Status};
 use rinchess_core::{
     CastlingSide, Color, DrawClaim, Game, Move, MoveList, Piece, Position, Square,
 };
@@ -77,8 +77,13 @@ const fn square_code(square: Square, is_reflected: bool) -> u8 {
     if is_reflected { index ^ 56 } else { index }
 }
 
-/// Writes piece codes as seen from a side.
-fn orient(board: &Board, is_reflected: bool, output: &mut [u8]) {
+/// Writes piece codes as seen from a side. If that is reflected, the ranks are, and
+/// the colors are exchanged.
+///
+/// # Panics
+///
+/// Panics if the output does not have 64 elements.
+pub fn orient(board: &Board, is_reflected: bool, output: &mut [u8]) {
     if !is_reflected {
         output.copy_from_slice(board);
         return;
@@ -149,6 +154,28 @@ impl ActionCode {
                 .map_or(0, |piece| 1 + piece as u8),
         }
     }
+
+    /// Returns the five numbers in the order of the tensor contract.
+    pub const fn fields(self) -> [u8; 5] {
+        [
+            self.kind,
+            self.claim_rule,
+            self.from,
+            self.to,
+            self.promotion,
+        ]
+    }
+
+    /// Reads the result of [`fields`](Self::fields).
+    pub const fn from_fields([kind, claim_rule, from, to, promotion]: [u8; 5]) -> Self {
+        Self {
+            kind,
+            claim_rule,
+            from,
+            to,
+            promotion,
+        }
+    }
 }
 
 /// An action with its code.
@@ -183,7 +210,7 @@ pub fn candidates(game: &Game, policy: DrawPolicy, perspective: Perspective) -> 
         add(EpisodeAction::Play(mv));
     }
     if policy == DrawPolicy::ExplicitClaim {
-        for claim in CLAIMS {
+        for claim in DrawClaim::ALL {
             if game.can_claim_draw(claim) {
                 add(EpisodeAction::Claim(claim));
             }

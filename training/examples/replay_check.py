@@ -24,12 +24,13 @@ from typing import Any
 import learner_check  # Also forbids moving operations to the CPU silently.
 import numpy as np
 import torch
-from device_check import available_devices, is_virtual_mac
+from device_check import available_devices
 from model_check import ignores_bias
 from numpy.typing import NDArray
 from replay_games import Driver, reference_rows
 from rinchess_rl import END_REASONS
 from rinchess_rl.learning import Agent, ChessTransitions, Learner
+from rinchess_rl.machine import is_virtual_mac
 from rinchess_rl.model import ModelInputs, build_model, preset
 from rinchess_rl.replay import (
     PILOT_RULES,

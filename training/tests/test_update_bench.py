@@ -15,9 +15,11 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+import bench_report  # noqa: E402
 import device_compare  # noqa: E402
 import update_bench  # noqa: E402
 import update_checks  # noqa: E402
+import update_compare  # noqa: E402
 import update_fixtures  # noqa: E402
 import update_variants  # noqa: E402
 from rinchess_rl.learning import ChessTransitions  # noqa: E402
@@ -695,19 +697,19 @@ def a_report(time_ms: float = 200.0, noise: float = 0.01, **changes: Any) -> dic
 
 
 def test_a_known_change_is_found() -> None:
-    found = update_bench.compare(a_report(200), a_report(180, host__revision="b"))
+    found = update_compare.compare(a_report(200), a_report(180, host__revision="b"))
     assert found["throughput_ratio"] == pytest.approx(0.9)
     assert found["latency_ratio"] == pytest.approx(0.9)
     assert found["saved_ms"] == pytest.approx(20)
     assert found["verdict"] == "faster"
-    assert update_bench.compare(a_report(200), a_report(220))["verdict"] == "slower"
+    assert update_compare.compare(a_report(200), a_report(220))["verdict"] == "slower"
 
 
 def test_a_change_within_the_noise_is_inconclusive() -> None:
-    assert update_bench.compare(a_report(200), a_report(198))["verdict"] == "inconclusive"
+    assert update_compare.compare(a_report(200), a_report(198))["verdict"] == "inconclusive"
     noisy = a_report(180, noise=0.12)
-    assert update_bench.compare(a_report(200), noisy)["verdict"] == "inconclusive"
-    assert update_bench.compare(noisy, a_report(200))["noise"] == 0.12
+    assert update_compare.compare(a_report(200), noisy)["verdict"] == "inconclusive"
+    assert update_compare.compare(noisy, a_report(200))["noise"] == 0.12
 
 
 @pytest.mark.parametrize(
@@ -731,33 +733,33 @@ def test_a_change_within_the_noise_is_inconclusive() -> None:
 )
 def test_different_conditions_are_refused(path: str, value: Any) -> None:
     other = a_report(**{path: value})
-    with pytest.raises(update_bench.IncomparableError, match=path.replace("__", ".")):
-        update_bench.compare(a_report(), other)
+    with pytest.raises(bench_report.IncomparableError, match=path.replace("__", ".")):
+        update_compare.compare(a_report(), other)
 
 
 def test_only_other_work_can_be_justified() -> None:
     reason = "the optimizer has another option"
-    found = update_bench.compare(
+    found = update_compare.compare(
         a_report(), a_report(fixture__state_digest="other"), justification=reason
     )
     assert found["justification"] == reason
     assert found["justified"] == ["fixture.state_digest"]
-    assert update_bench.compare(a_report(), a_report())["justification"] is None
-    with pytest.raises(update_bench.IncomparableError, match=r"host\.torch"):
-        update_bench.compare(a_report(), a_report(host__torch="2.17.0"), justification=reason)
+    assert update_compare.compare(a_report(), a_report())["justification"] is None
+    with pytest.raises(bench_report.IncomparableError, match=r"host\.torch"):
+        update_compare.compare(a_report(), a_report(host__torch="2.17.0"), justification=reason)
 
 
 def test_unsuitable_reports_have_no_verdict() -> None:
     quick = a_report(100, mode="quick", suitability__reasons=["a quick run"])
-    found = update_bench.compare(a_report(200, mode="quick"), quick)
+    found = update_compare.compare(a_report(200, mode="quick"), quick)
     assert found["verdict"] is None
     assert found["reasons"] == ["a quick run"]
 
 
 def test_reports_without_updates_are_refused() -> None:
     for status in ("rejected", "failed", "not run"):
-        with pytest.raises(update_bench.IncomparableError, match=status):
-            update_bench.compare(a_report(), a_report(suites__updates__status=status))
+        with pytest.raises(bench_report.IncomparableError, match=status):
+            update_compare.compare(a_report(), a_report(suites__updates__status=status))
 
 
 def test_reports_are_compared_from_the_command_line(

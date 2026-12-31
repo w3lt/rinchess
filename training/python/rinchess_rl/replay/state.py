@@ -10,10 +10,10 @@ together with a new checksum.
 import itertools
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
 
 import numpy as np
 
+from rinchess_rl.replay.config import ReplayConfig
 from rinchess_rl.replay.episodes import (
     TRAINING,
     Episode,
@@ -25,9 +25,6 @@ from rinchess_rl.replay.episodes import (
 from rinchess_rl.replay.identity import SCHEMA_VERSION, GameId, GameRules, Source, advances, stream
 from rinchess_rl.replay.tiers import Tier
 from rinchess_rl.strict import StateError
-
-if TYPE_CHECKING:
-    from rinchess_rl.replay.memory import ReplayConfig
 
 _REJECTIONS = 16
 """How many more numbers than draws a stream may have used. ``Rng.below`` rejects a number with a

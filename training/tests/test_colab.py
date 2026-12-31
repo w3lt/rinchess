@@ -244,6 +244,10 @@ def test_unknown_settings(tmp_path: Path) -> None:
     path.write_text(json.dumps({"MODE": "validate", "SEEDS": 3}))
     with pytest.raises(SettingsError, match="SEEDS"):
         Settings.read(path)
+    for text, message in (("{", "no JSON"), ("3", "no record"), ('["MODE"]', "no record")):
+        path.write_text(text)
+        with pytest.raises(SettingsError, match=message):
+            Settings.read(path)
     path.write_text(json.dumps({"UNITS_PER_HOUR": 2}))  # A form writes whole numbers like this.
     assert Settings.read(path).UNITS_PER_HOUR == 2
 

@@ -31,7 +31,6 @@ from typing import Any
 import device_check  # Also forbids moving operations to the CPU silently.
 import torch
 from checkpoint_check import size_of, state_differences
-from device_check import is_virtual_mac
 from model_check import difference, ignores_bias
 from population_check import require
 from rinchess_rl.checkpoint import (
@@ -42,9 +41,10 @@ from rinchess_rl.checkpoint import (
     use_strict_profile,
     verify,
 )
-from rinchess_rl.checkpoint.evaluations import frozen_actor, load_contestants
+from rinchess_rl.checkpoint.contestants import frozen_actor, load_contestants
 from rinchess_rl.checkpoint.randomness import capture_random
 from rinchess_rl.evaluation import Cadence, RunEvaluation, smoke_evaluation
+from rinchess_rl.machine import is_virtual_mac
 from rinchess_rl.population import manifest, smoke8_config
 from rinchess_rl.replay import GameRules
 

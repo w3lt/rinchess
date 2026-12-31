@@ -288,7 +288,7 @@ mod tests {
                 for &mv in &moves {
                     let mut next = game.position().clone();
                     let _ = next.make_move(mv).unwrap();
-                    let expected = [DrawClaim::ThreefoldRepetition, DrawClaim::FiftyMoveRule]
+                    let expected = DrawClaim::ALL
                         .iter()
                         .any(|&claim| game.can_claim_draw_with(claim, mv));
                     let actual =

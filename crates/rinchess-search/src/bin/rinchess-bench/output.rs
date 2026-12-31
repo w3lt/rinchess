@@ -109,9 +109,7 @@ pub(crate) fn csv(metadata: &Metadata, records: &[Record<'_>]) -> String {
         let cells: Vec<_> = columns
             .into_iter()
             .map(|(_, value)| match value {
-                // No text contains quotes or line breaks.
-                Value::Text(text) if text.contains(',') => format!("\"{text}\""),
-                Value::Text(text) => text,
+                Value::Text(text) => field(text),
                 Value::Number(number) => number.to_string(),
                 Value::Signed(number) => number.to_string(),
                 Value::Ratio(ratio) => format!("{ratio:.4}"),
@@ -121,6 +119,15 @@ pub(crate) fn csv(metadata: &Metadata, records: &[Record<'_>]) -> String {
         let _ = writeln!(out, "{}", cells.join(","));
     }
     out
+}
+
+/// Quotes a CSV field if necessary (RFC 4180). Labels are free text.
+fn field(text: String) -> String {
+    if text.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text
+    }
 }
 
 /// Formats a JSON string.
@@ -147,6 +154,17 @@ mod tests {
     #[test]
     fn json_strings_are_escaped() {
         assert_eq!(quote("a\"b\\c\nd é"), "\"a\\\"b\\\\c\\u000ad é\"");
+    }
+
+    #[test]
+    fn csv_fields_are_quoted_if_necessary() {
+        for (text, expected) in [
+            ("plain text", "plain text"),
+            ("a,b", "\"a,b\""),
+            ("the \"best\"", "\"the \"\"best\"\"\""),
+        ] {
+            assert_eq!(field(text.to_owned()), expected);
+        }
     }
 
     #[test]

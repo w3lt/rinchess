@@ -25,7 +25,7 @@ from rinchess_rl.population import (  # noqa: E402
     smoke_config,
 )
 from rinchess_rl.population.collect import collect  # noqa: E402
-from rinchess_rl.population.runner import fingerprint, require_separate  # noqa: E402
+from rinchess_rl.population.weights import fingerprint, require_separate  # noqa: E402
 from rinchess_rl.replay import GameRules, ReplayConfig, StartConfig  # noqa: E402
 from rinchess_rl.replay import memory as memory_module  # noqa: E402
 from test_model_devices import DEVICES  # noqa: E402

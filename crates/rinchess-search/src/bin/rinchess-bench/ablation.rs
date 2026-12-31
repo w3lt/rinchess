@@ -7,6 +7,7 @@ use crate::system::Metadata;
 use crate::variant;
 use rinchess_search::StandardEvaluator;
 use std::fmt::Write;
+use std::path::Path;
 use std::time::Duration;
 
 /// The size of the study.
@@ -62,8 +63,10 @@ const EQUIVALENT: usize = 7;
 const FIRST_DEEP: usize = 2;
 
 /// Runs the study and returns the files to write: a report and the raw data.
+/// `source` is the file that the positions were read from.
 pub(crate) fn run(
     plan: &Plan,
+    source: &Path,
     positions: &[BenchmarkPosition],
     evaluator: &StandardEvaluator,
 ) -> Result<Vec<(&'static str, String)>, String> {
@@ -110,6 +113,7 @@ pub(crate) fn run(
     let report = report(
         plan,
         &metadata,
+        source,
         positions,
         evaluator,
         [&common, &deep, &nodes],
@@ -334,6 +338,7 @@ fn depths(out: &mut String, table: &Table) {
 fn report(
     plan: &Plan,
     metadata: &Metadata,
+    source: &Path,
     positions: &[BenchmarkPosition],
     evaluator: &StandardEvaluator,
     [common, deep, nodes]: [&Table; 3],
@@ -357,7 +362,7 @@ fn report(
     }
     let _ = write!(
         out,
-        "- Positions: {} from `benchmarks/positions/research.txt`\n\
+        "- Positions: {} from `{}`\n\
          - Evaluator: `{evaluator}`\n\
          - Every search is single-threaded and cold: the transposition table is empty and\n  \
            clearing it is not timed.\n\
@@ -366,6 +371,7 @@ fn report(
          - Everything except time was identical in all passes, which the program checks.\n\n\
          | Configuration | Settings |\n|---|---|\n",
         positions.len(),
+        source.display(),
         plan.repetitions,
     );
     for (label, config) in VARIANTS {
@@ -433,9 +439,16 @@ mod tests {
             nodes: 500,
             repetitions: 2,
         };
-        let files = run(&plan, &positions, &StandardEvaluator::default()).unwrap();
+        let files = run(
+            &plan,
+            Path::new("my/positions.txt"),
+            &positions,
+            &StandardEvaluator::default(),
+        )
+        .unwrap();
         assert_eq!(files.len(), 4);
         assert!(files[0].1.contains("| A plain negamax |"));
+        assert!(files[0].1.contains("Positions: 2 from `my/positions.txt`"));
         // Two positions, seven variants, two repetitions.
         assert_eq!(files[1].1.matches("\"position\"").count(), 28);
     }

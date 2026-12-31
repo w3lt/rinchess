@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import secrets
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -12,24 +11,18 @@ from typing import Any, Self
 import torch
 
 from rinchess_rl.checkpoint.bundle import Draft, file_infos, read_manifest
+from rinchess_rl.checkpoint.contestants import ResultChecker, require_round
 from rinchess_rl.checkpoint.control import Control, ControlError, Fixture
 from rinchess_rl.checkpoint.environment import compare_environments, describe_environment
-from rinchess_rl.checkpoint.evaluations import (
-    ROUND,
-    LimitError,
-    Progress,
-    ResultChecker,
-    evaluate_pending,
-    evaluation_bytes,
-    fixtures_of,
-    plan_of,
-    require_exports,
-    require_possible,
-    require_round,
-    round_document,
-)
+from rinchess_rl.checkpoint.evaluations import Progress, evaluate_pending
 from rinchess_rl.checkpoint.exports import draft_export
 from rinchess_rl.checkpoint.files import FileInfo
+from rinchess_rl.checkpoint.identity import (
+    check_identity,
+    evaluated_content,
+    evaluation_of,
+    identity_document,
+)
 from rinchess_rl.checkpoint.randomness import (
     RandomState,
     UnsupportedError,
@@ -39,6 +32,16 @@ from rinchess_rl.checkpoint.randomness import (
 )
 from rinchess_rl.checkpoint.records import Commit, Reference
 from rinchess_rl.checkpoint.retention import RECOVERY, is_historical, is_milestone
+from rinchess_rl.checkpoint.rounds import (
+    ROUND,
+    LimitError,
+    evaluation_bytes,
+    fixtures_of,
+    plan_of,
+    require_exports,
+    require_possible,
+    round_document,
+)
 from rinchess_rl.checkpoint.snapshot import (
     Snapshot,
     draft_snapshot,
@@ -52,13 +55,7 @@ from rinchess_rl.population.runner import Population, require_learners
 from rinchess_rl.population.state import Boundary, GenerationReport, games_per_generation
 from rinchess_rl.population.variants import VARIANTS
 from rinchess_rl.replay.storage import ROW_BYTES, game_bytes_at_most
-from rinchess_rl.strict import StateError, record, versions
-
-RUN_FORMAT = "rinchess-run"
-RUN_VERSIONS = (1, 2)
-"""See ``PopulationConfig.record_version``."""
-EVALUATED_VERSION = 3
-"""That of a run with an evaluation, so that earlier programs cannot go on without it."""
+from rinchess_rl.strict import StateError
 
 AGENT_BYTES = 1 << 18
 """The most that the files of one agent need besides its numbers, in a snapshot or an export."""
@@ -70,64 +67,6 @@ type Schedule = Callable[[int, str], Iterable[Fixture]]
 
 It may use global random numbers, because the run puts them back.
 """
-
-
-def new_branch() -> str:
-    """Return a name for one directory of a run."""
-    return f"b{secrets.token_hex(6)}"
-
-
-def identity_document(
-    config: PopulationConfig,
-    kind: str,
-    *,
-    receipt: dict[str, Any] | None = None,
-    evaluation: RunEvaluation | None = None,
-) -> dict[str, Any]:
-    """Return the content of ``run.json``. Without an evaluation, it is as it always was."""
-    extra = {} if evaluation is None else {"evaluation": evaluation.to_record()}
-    return {
-        **extra,
-        "format": RUN_FORMAT,
-        "version": config.record_version if evaluation is None else EVALUATED_VERSION,
-        "run": config.run,
-        "branch": new_branch(),
-        "kind": kind,
-        "configuration": config.to_record(),
-        "configuration_sha256": config.identity(),
-        "receipt": receipt,
-    }
-
-
-def check_identity(document: dict[str, Any]) -> PopulationConfig:
-    """Return the configuration of a run. Raises ``StateError``."""
-    label = "run.json"
-    has_evaluation = type(document) is dict and "evaluation" in document
-    record(
-        document,
-        label,
-        **({"evaluation": dict} if has_evaluation else {}),
-        **dict.fromkeys(("format", "run", "branch", "kind", "configuration_sha256"), str),
-        version=int,
-        configuration=dict,
-        receipt=(dict, type(None)),
-    )
-    versions(document, label, format=RUN_FORMAT)
-    if document["version"] not in (*RUN_VERSIONS, EVALUATED_VERSION):
-        raise StateError(f"{label}: this program does not read version {document['version']}")
-    config = PopulationConfig.from_record(document["configuration"])
-    version = EVALUATED_VERSION if has_evaluation else config.record_version
-    versions(document, label, version=version)
-    if (config.run, config.identity()) != (document["run"], document["configuration_sha256"]):
-        raise StateError("run.json contradicts itself")
-    return config
-
-
-def evaluation_of(document: dict[str, Any]) -> RunEvaluation | None:
-    """Return the evaluation of a run, or ``None`` if it was created without one."""
-    if "evaluation" not in document:
-        return None
-    return RunEvaluation.from_record(document["evaluation"])
 
 
 def checked_draft(name: str, snapshot: Snapshot, parent: Commit | None) -> Draft:
@@ -530,11 +469,6 @@ class ManagedRun:
         trace: TracebackType | None,
     ) -> None:
         self.close()
-
-
-def evaluated_content(evaluation: RunEvaluation | None) -> dict[str, Any]:
-    """Return a part of the first event, so that a damaged ``run.json`` hides no evaluation."""
-    return {} if evaluation is None else {"evaluation": evaluation.to_record()}
 
 
 def _require_learners(learners: int, config: PopulationConfig) -> None:

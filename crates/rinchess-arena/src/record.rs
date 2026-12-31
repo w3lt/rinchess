@@ -46,6 +46,15 @@ impl GameResult {
     }
 }
 
+impl From<Outcome> for GameResult {
+    fn from(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Win(color) => Self::win(color),
+            Outcome::Draw => Self::Draw,
+        }
+    }
+}
+
 impl fmt::Display for GameResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -409,10 +418,7 @@ impl GameRecord {
         let mover = game.position().side_to_move();
         let expected = match (game.termination(), self.reason) {
             (Some(termination), reason) if EndReason::from(termination) == reason => {
-                match termination.outcome() {
-                    Outcome::Win(color) => GameResult::win(color),
-                    Outcome::Draw => GameResult::Draw,
-                }
+                termination.outcome().into()
             }
             (Some(termination), reason) => {
                 return Err(format!("{termination}, but recorded as {reason}"));

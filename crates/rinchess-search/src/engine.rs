@@ -447,11 +447,12 @@ fn is_optimal_mate(iteration: &Iteration) -> bool {
     }
 }
 
-const CLAIMS: [DrawClaim; 2] = [DrawClaim::ThreefoldRepetition, DrawClaim::FiftyMoveRule];
-
 /// Adds the option of claiming a draw right now to the value of moving.
 fn with_claim(game: &Game, score: Score) -> Score {
-    if CLAIMS.iter().any(|&claim| game.can_claim_draw(claim)) {
+    if DrawClaim::ALL
+        .iter()
+        .any(|&claim| game.can_claim_draw(claim))
+    {
         score.max(Score::DRAW)
     } else {
         score
@@ -467,11 +468,11 @@ fn decide(game: &Game, mv: Move, score: Score, completed_depth: u32) -> Decision
     if score > Score::DRAW {
         return Decision::Play(mv);
     }
-    if let Some(claim) = CLAIMS.into_iter().find(|&c| game.can_claim_draw(c)) {
+    if let Some(claim) = DrawClaim::ALL.into_iter().find(|&c| game.can_claim_draw(c)) {
         return Decision::ClaimDraw(claim);
     }
     if (score == Score::DRAW || completed_depth == 0)
-        && let Some(claim) = CLAIMS
+        && let Some(claim) = DrawClaim::ALL
             .into_iter()
             .find(|&c| game.can_claim_draw_with(c, mv))
     {

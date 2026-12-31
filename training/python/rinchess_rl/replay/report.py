@@ -125,17 +125,40 @@ class DrawReport:
     """How often the most frequent one was drawn."""
 
 
+class DrawLog:
+    """Counts the rows of some batches, which need not be kept.
+
+    A game is told by the identity of its object. So no commit may happen in between, because it
+    could remove a game whose rows were counted.
+    """
+
+    def __init__(self) -> None:
+        self._reuse: Counter[tuple[int, int]] = Counter()
+        self._sources: Counter[Source] = Counter()
+        self._recent = 0
+
+    def add(self, draws: Draws) -> None:
+        """Count the rows of a batch that was not released yet."""
+        self._reuse.update((id(episode), ply) for episode, ply in draws.rows)
+        self._sources.update(episode.start.realized for episode, _ in draws.rows)
+        self._recent += int(draws.is_recent.sum())
+
+    def report(self) -> DrawReport:
+        """Describe everything that was counted."""
+        rows = sum(self._reuse.values())
+        return DrawReport(
+            rows=rows,
+            recent=self._recent,
+            historical=rows - self._recent,
+            sources=dict(self._sources),
+            unique=len(self._reuse),
+            most_reused=max(self._reuse.values(), default=0),
+        )
+
+
 def describe_draws(draws: Sequence[Draws]) -> DrawReport:
     """Count the rows of some batches that were not released yet."""
-    rows = [(id(episode), ply) for one in draws for episode, ply in one.rows]
-    reuse = Counter(rows)
-    recent = sum(int(one.is_recent.sum()) for one in draws)
-    sources = Counter(episode.start.realized for one in draws for episode, _ in one.rows)
-    return DrawReport(
-        rows=len(rows),
-        recent=recent,
-        historical=len(rows) - recent,
-        sources=dict(sources),
-        unique=len(reuse),
-        most_reused=max(reuse.values(), default=0),
-    )
+    found = DrawLog()
+    for one in draws:
+        found.add(one)
+    return found.report()

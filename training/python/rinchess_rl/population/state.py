@@ -121,8 +121,8 @@ def check_population(state: PopulationState) -> None:
     agents = set(config.variants)
     _require(state.learners.keys() == state.networks.keys() == agents, "another set of agents")
     untils = [one.until for one in state.ancestry]
-    _require(untils == sorted(untils) and all(0 <= n <= boundary.completed for n in untils),
-             "the ancestors do not fit the completed generations")  # fmt: skip
+    are_possible = untils == sorted(untils) and all(0 <= n <= boundary.completed for n in untils)
+    _require(are_possible, "the ancestors do not fit the completed generations")
     names = [one.run for one in state.ancestry]
     _require(len({*names, config.run}) == len(names) + 1, "a run is its own ancestor")
     _require(

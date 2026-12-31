@@ -3,7 +3,6 @@
 import os
 import platform
 import subprocess
-import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,7 @@ from typing import Any
 import torch
 
 from rinchess_rl import _native
+from rinchess_rl.machine import is_virtual_mac
 from rinchess_rl.population.config import (
     POPULATION_VERSION,
     PopulationConfig,
@@ -40,15 +40,6 @@ def _version(package: str) -> str | None:
         return None
 
 
-def _virtual() -> bool | None:
-    """Return whether this is a virtual Mac, or ``None`` if it is no Mac."""
-    if sys.platform != "darwin":
-        return None
-    command = ["sysctl", "-n", "kern.hv_vmm_present"]
-    done = subprocess.run(command, capture_output=True, text=True, check=False)
-    return done.stdout.strip() == "1"
-
-
 def source_versions() -> dict[str, Any]:
     """Return the revision of the source and the versions of all packages."""
     status = _git("status", "--porcelain")
@@ -59,7 +50,7 @@ def source_versions() -> dict[str, Any]:
             "is_dirty": None if status is None else bool(status),
         },
         "packages": {name: _version(name) for name in _PACKAGES},
-        "is_virtual_mac": _virtual(),
+        "is_virtual_mac": is_virtual_mac(),
     }
 
 

@@ -14,7 +14,8 @@ well anybody plays.
 | `episodes` | planned starts and complete games, their verification, and rebuilding rows |
 | `recorder` | from steps of an environment to complete games |
 | `tiers` | the queue, the reservoir, and the law of a draw |
-| `memory` | a memory for each agent, commits, views, draws, and counts |
+| `config`, `memory` | the sizes, and a memory for each agent, commits, views, draws, and counts |
+| `state` | everything in a memory, to store and restore it |
 | `starts` | the five sources of starts |
 | `report` | what happened in a generation or in some batches |
 

@@ -61,7 +61,7 @@ impl Opening {
     /// Returns whether a draw can be claimed before anyone has moved.
     pub fn is_claimable_draw(&self) -> bool {
         self.game().is_ok_and(|game| {
-            [DrawClaim::ThreefoldRepetition, DrawClaim::FiftyMoveRule]
+            DrawClaim::ALL
                 .into_iter()
                 .any(|claim| game.can_claim_draw(claim))
         })

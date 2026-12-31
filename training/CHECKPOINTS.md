@@ -13,10 +13,14 @@ This is phase IV-C.4, with the eight instances of IV-C.4.1 and the evaluations o
 | `randomness`, `environment` | global random numbers, and with what a run was made |
 | `snapshot`, `exports` | a complete population, and all agents for inference |
 | `records`, `control`, `retention` | commits, pending work and stops, and what is kept |
-| `store` | locks, publication, and looking at damaged runs |
+| `history`, `candidates` | reading a run from its last commit, and looking at damaged runs |
+| `store` | locks and publication |
+| `identity` | what a run is, which never changes |
 | `session` | the only writer of a run, with its population |
 | `branches` | recoveries, forks, and complete checks |
-| `evaluations`, `exhibitions` | the games of evaluated runs and their reports, and games to watch |
+| `rounds`, `contestants`, `evaluations`, `reports` | what the evaluation of a run needs, who plays, playing it, and its reports |
+| `exhibitions` | games to watch |
+| `backup`, `lease` | copies in another place, and who may write them |
 
 ```python
 from pathlib import Path

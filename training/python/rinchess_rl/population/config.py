@@ -19,8 +19,8 @@ from rinchess_rl.population.budget import Budget
 from rinchess_rl.population.policy import SAMPLER_VERSION
 from rinchess_rl.population.tournament import EIGHT_VARIANTS, Tournament
 from rinchess_rl.population.variants import AGENTS, PILOT_VARIANTS, Variant
+from rinchess_rl.replay.config import ReplayConfig
 from rinchess_rl.replay.identity import STREAM_VERSION, GameRules, Pair, Source, stream
-from rinchess_rl.replay.memory import ReplayConfig
 from rinchess_rl.replay.starts import StartConfig
 from rinchess_rl.strict import NUMBER, StateError, dumps, items, record, table, versions
 
@@ -265,8 +265,10 @@ def _typed(usual: Any, value: Any, label: str) -> dict[str, Any]:
         kinds: tuple[type, ...] = (type(expected),)
         if isinstance(expected, float):
             kinds = NUMBER
-        elif isinstance(expected, str | tuple):
-            kinds = (str,) if isinstance(expected, str) else (list,)
+        elif isinstance(expected, str):  # Also an enumeration, which a file contains as text.
+            kinds = (str,)
+        elif isinstance(expected, tuple):
+            kinds = (list,)
         elif expected is None:
             kinds = (int, type(None))
         if one.name in value and type(found) not in kinds:

@@ -14,7 +14,6 @@ not lead to means nothing, whatever its name or its time. The store knows nothin
 networks, or random numbers of a run.
 """
 
-import hashlib
 import json
 import os
 import secrets
@@ -34,9 +33,23 @@ from rinchess_rl.checkpoint.files import (
     Lock,
     names_in,
     read_file,
+    sha256_of,
     sync,
     sync_directory,
     write_new,
+)
+from rinchess_rl.checkpoint.history import (
+    DIRECTORIES,
+    EVENT_LIMIT,
+    HEAD,
+    IDENTITY,
+    SMALL,
+    SUMMARY,
+    inherited_results,
+    read_event,
+    read_history,
+    reader_lock,
+    require_run,
 )
 from rinchess_rl.checkpoint.records import (
     INITIAL,
@@ -49,20 +62,12 @@ from rinchess_rl.checkpoint.records import (
     result_event,
 )
 from rinchess_rl.checkpoint.retention import retained
-from rinchess_rl.strict import StateError, dumps, items, loads, record
+from rinchess_rl.strict import StateError, dumps, items
 
 RESERVE = 256 << 20
 """Bytes that a commit leaves free on the disk."""
-SMALL = 4 << 20
-"""The largest commit, identity, or ``HEAD``."""
-EVENT_LIMIT = 64 << 20
-
-IDENTITY = "run.json"
-HEAD = "HEAD"
-SUMMARY = "generations.jsonl"
 CARRIED = "carried"
 """The part of the first event with the exports and results that came from a source."""
-_DIRECTORIES = ("commits", "events", "snapshots", "exports", "staging")
 
 
 class PublicationError(RuntimeError):
@@ -154,7 +159,10 @@ class RunStore:
         self._step = step
         """Called with a name after each step of a publication. Tests fail or end here."""
         self._admit: Callable[[Fixture, Any], object] | None = None
-        """Raises ``StateError`` for a result that is wrong. Only an evaluated run needs it."""
+        """Raises ``StateError`` for a result that is wrong. Only an evaluated run needs it.
+
+        Private on purpose: only ``ManagedRun`` sets it, and no caller can put another in its place.
+        """
         self._problem: str | None = None
         self._results = self._known_results()
         self._carried_content: dict[str, list[Any]] | None = None
@@ -169,7 +177,7 @@ class RunStore:
         try:
             if any(directory.iterdir()):
                 raise StateError(f"{directory} is not empty, and a new run needs a new place")
-            for name in _DIRECTORIES:
+            for name in DIRECTORIES:
                 (directory / name).mkdir()
             info = write_new(directory / IDENTITY, [dumps(identity)])
             sync_directory(directory)
@@ -387,7 +395,7 @@ class RunStore:
             number = 0 if parent is None else parent.sequence + 1
             count = completed if completed is not None else (parent.completed if parent else 0)
             name = new_id("c", number)
-            event = self._write_small("events", name, event_data)
+            event = self._write_record("events", name, event_data, EVENT_LIMIT)
             self._step("event")
             assert parent is not None or snapshot is not None
             commit = Commit(
@@ -406,7 +414,7 @@ class RunStore:
             commit = Commit.from_bytes(commit.to_bytes())
             if parent is not None:
                 follows(commit, parent)
-            self._write_small("commits", name, commit.to_bytes())
+            self._write_record("commits", name, commit.to_bytes(), SMALL)
             self._step("commit")
             staged = self.directory / "staging" / f"HEAD-{name}"
             write_new(staged, [head_bytes(commit.reference())])
@@ -448,11 +456,14 @@ class RunStore:
         sync_directory(staged.parent)
         return reference
 
-    def _write_small(self, kind: str, name: str, data: bytes) -> FileInfo:
-        """Write a record under a temporary name first, so that no half of one has its name."""
+    def _write_record(self, kind: str, name: str, data: bytes, limit: int) -> FileInfo:
+        """Write a record under a temporary name first, so that no half of one has its name.
+
+        Fails if it is larger than what is read later.
+        """
         staged = self.directory / "staging" / f"{kind}-{name}.json"
         info = write_new(staged, [data])
-        read_file(staged, EVENT_LIMIT, info)
+        read_file(staged, limit, info)
         os.rename(staged, self.directory / kind / f"{name}.json")
         sync_directory(self.directory / kind)
         return info
@@ -694,12 +705,8 @@ class RunStore:
         return warnings
 
 
-def _digest(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
 def _result_digest(content: Any, stop: str | None) -> str:
-    return _digest(dumps({"result": content, "stop": stop}))
+    return sha256_of(dumps({"result": content, "stop": stop}))
 
 
 def _stopped(control: Control, reason: str) -> Control:
@@ -728,168 +735,3 @@ def _summarized(path: Path) -> list[str] | None:
 
 def _writer_lock(directory: Path) -> Lock:
     return Lock(directory, shared=False, message=f"another process writes to {directory}")
-
-
-def reader_lock(directory: Path) -> Lock:
-    """Keep the snapshots of a run, which may be damaged, from being removed."""
-    message = f"old snapshots of {directory} are being removed; try again"
-    return Lock(directory / "snapshots", shared=True, message=message)
-
-
-def require_run(directory: Path) -> None:
-    """Raise ``StateError`` with an explanation unless a directory looks like a run."""
-    if directory.is_file():
-        raise StateError(
-            f"{directory} is a file. An exported agent has no optimizer, target network, replay "
-            "memory, or random numbers, so training cannot go on from it. Name the directory of a "
-            "run"
-        )
-    if not directory.is_dir():
-        raise StateError(f"there is no run in {directory}")
-    if links := [name for name in _DIRECTORIES if (directory / name).is_symlink()]:
-        raise StateError(f"{links} of {directory} are links, and a run must be in one place")
-    if any(os.path.lexists(directory / name) for name in (IDENTITY, HEAD, "commits")):
-        return
-    if any(directory.glob("*.pt")) or os.path.lexists(directory / SUMMARY):
-        raise StateError(
-            f"{directory} contains exported agents or reports, but no state of a run: training "
-            "cannot go on from it. population_run.py writes such directories"
-        )
-    raise StateError(f"{directory} is no run: it has no {IDENTITY}")
-
-
-def read_identity(directory: Path) -> tuple[dict[str, Any], str]:
-    """Return ``run.json`` and its hash. Raises ``StateError``."""
-    data = read_file(directory / IDENTITY, SMALL)
-    found = loads(data, IDENTITY)
-    if type(found) is not dict or any(type(found.get(n)) is not str for n in ("run", "branch")):
-        raise StateError(f"{IDENTITY} names no run")
-    return found, _digest(data)
-
-
-def read_commit(directory: Path, reference: Reference) -> Commit:
-    """Return a commit whose hash is known. Raises ``StateError``."""
-    data = read_file(directory / "commits" / f"{reference.id}.json", SMALL)
-    if _digest(data) != reference.sha256:
-        raise StateError(f"the checksum of {reference.id} is wrong")
-    commit = Commit.from_bytes(data)
-    if commit.id != reference.id:
-        raise StateError(f"{reference.id} contains {commit.id}")
-    return commit
-
-
-def read_event(directory: Path, commit: Commit) -> Any:
-    """Return the content of the event of a commit. Raises ``StateError``."""
-    expected = FileInfo("", commit.event.bytes, commit.event.sha256)
-    path = directory / "events" / f"{commit.id}.json"
-    return loads(read_file(path, EVENT_LIMIT, expected), path.name)
-
-
-def inherited_results(content: Any) -> dict[Fixture, str]:
-    """Return the results that a recovered run knows from its source."""
-    rows = items(content.get("results"), "inherited results", dict)
-    found = {}
-    for row in rows:
-        record(row, "an inherited result", fixture=dict, sha256=str)
-        found[Fixture.from_record(row["fixture"])] = row["sha256"]
-    return found
-
-
-def read_history(directory: Path) -> tuple[dict[str, Any], str, list[Commit]]:
-    """Follow ``HEAD`` to the first commit. Raises ``StateError`` for any gap or damage."""
-    identity, digest = read_identity(directory)
-    if not os.path.lexists(directory / HEAD):
-        raise StateError("there is no HEAD, so it is unknown what was published last")
-    reference: Reference | None = parse_head(read_file(directory / HEAD, SMALL))
-    found: list[Commit] = []
-    while reference is not None:
-        commit = read_commit(directory, reference)
-        if (commit.run, commit.identity) != (identity["run"], digest):
-            raise StateError(f"{commit.id} belongs to another run")
-        if found:
-            follows(found[-1], commit)
-        found.append(commit)
-        reference = commit.parent
-    if found[-1].event.kind not in INITIAL:
-        raise StateError("the first commit does not begin a run")
-    names = [one.event.id for one in found]
-    if len(set(names)) != len(names):
-        raise StateError("an event was published twice")
-    return identity, digest, found[::-1]
-
-
-@dataclass(frozen=True, slots=True)
-class Candidate:
-    """A snapshot from which a run could be recovered, and what speaks for it."""
-
-    commit: Commit
-    evidence: str
-    """``published`` if ``HEAD`` or a later commit names it, or else ``ambiguous``."""
-    problem: str | None
-    """Why the snapshot cannot be used, or ``None`` if all of its checksums are right."""
-
-
-@dataclass(frozen=True, slots=True)
-class Survey:
-    """Everything that can be said about a run without trusting any part of it."""
-
-    problem: str | None
-    """Why the run cannot simply go on, or ``None``."""
-    candidates: Sequence[Candidate]
-    """The last commit of each snapshot, from the oldest one on."""
-    unpublished: Sequence[str]
-    """Snapshots that no commit names. They mean nothing."""
-    unfinished: Sequence[str]
-    """What is left in ``staging``."""
-
-
-def survey(directory: Path) -> Survey:
-    """Look at all commits of a run, also if ``HEAD`` is damaged. Changes nothing.
-
-    A commit was certainly published if ``HEAD`` leads to it or if another valid commit has its
-    hash, because nothing is prepared before the step before it is published. Any other one may
-    have been prepared only.
-    """
-    require_run(directory)
-    if not (directory / "snapshots").is_dir():
-        return Survey("there are no snapshots", (), (), ())
-    with reader_lock(directory):
-        return _survey(directory)
-
-
-def _survey(directory: Path) -> Survey:
-    problem = None
-    published: set[Reference] = set()
-    try:
-        _, _, history = read_history(directory)
-        published = {one.reference() for one in history}
-        check_bundle(directory / "snapshots" / history[-1].snapshot.id, history[-1].snapshot)
-    except StateError as error:
-        problem = str(error)
-    commits: dict[str, Commit] = {}
-    if (directory / "commits").is_dir():
-        for name in sorted(names_in(directory / "commits")):
-            try:
-                commit = Commit.from_bytes(read_file(directory / "commits" / name, SMALL))
-            except StateError:
-                continue
-            if name == f"{commit.id}.json":
-                commits[commit.id] = commit
-    published |= {one.parent for one in commits.values() if one.parent is not None}
-    last: dict[tuple[str, bool], Commit] = {}
-    for commit in sorted(commits.values(), key=lambda one: one.sequence):
-        last[commit.snapshot.id, commit.reference() in published] = commit
-    candidates = []
-    for (_, is_published), commit in last.items():
-        flaw = None
-        try:
-            check_bundle(directory / "snapshots" / commit.snapshot.id, commit.snapshot)
-        except StateError as error:
-            is_there = os.path.lexists(directory / "snapshots" / commit.snapshot.id)
-            flaw = str(error) if is_there else "it was removed by the rules of retention"
-        evidence = "published" if is_published else "ambiguous"
-        candidates.append(Candidate(commit, evidence, flaw))
-    named = {one.snapshot.id for one in commits.values()}
-    present = names_in(directory / "snapshots")
-    staged = names_in(directory / "staging") if (directory / "staging").is_dir() else set()
-    return Survey(problem, candidates, sorted(present - named), sorted(staged))

@@ -11,15 +11,15 @@ from pathlib import Path
 import torch
 
 from rinchess_rl.checkpoint.branches import verify_snapshot
-from rinchess_rl.checkpoint.evaluations import frozen_actor
-from rinchess_rl.checkpoint.session import check_identity, evaluation_of
+from rinchess_rl.checkpoint.contestants import frozen_actor
+from rinchess_rl.checkpoint.identity import check_identity, evaluation_of
 from rinchess_rl.checkpoint.store import RunStore
 from rinchess_rl.evaluation.definition import EvaluationDefinition
 from rinchess_rl.evaluation.play import Games, play_pairs
 from rinchess_rl.evaluation.report import ReportSource, Round, build_report
 from rinchess_rl.evaluation.results import PairResult, Side, check_games
 from rinchess_rl.evaluation.schedule import Contestant, Pairing, plan_exhibition
-from rinchess_rl.population.runner import fingerprint
+from rinchess_rl.population.weights import fingerprint
 from rinchess_rl.strict import StateError
 
 

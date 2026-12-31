@@ -79,13 +79,13 @@ def influence_report(network: QNetwork, inputs: ModelInputs) -> list[dict[str, A
     """Return sizes of the mean and of the gated sum by block, group, and visible pieces."""
     with _arguments(network, "influence") as seen:
         network(inputs)
-    everyone, own, opposing = network.config.influence_heads
+    sizes = list(network.config.influence_heads)
     rows = []
     for index, (block, arguments) in enumerate(zip(network.blocks, seen, strict=True)):
         assert isinstance(block, RelationalBlock)
         mean, total = block.influence.parts(*arguments)
         counts = arguments[2].sum(dim=-1)  # [B, 3]
-        heads = zip(GROUPS, torch.split(torch.arange(8), [everyone, own, opposing]), strict=True)
+        heads = zip(GROUPS, torch.split(torch.arange(network.config.heads), sizes), strict=True)
         for group, (name, chosen) in enumerate(heads):
             for count in counts[:, group].unique().tolist():
                 boards = counts[:, group] == count

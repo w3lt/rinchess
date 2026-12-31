@@ -23,10 +23,12 @@ other numbers of a report say nothing about playing strength, style, or progress
 | `collect` | playing planned games with frozen agents, and comparing them with the plan |
 | `budget` | from insertions to updates, in integers |
 | `runner` | one generation from the plan to its publication, and failures |
+| `parallel` | updates of several learners at the same time, each in its own process |
+| `weights` | whether networks are equal in every bit, and share no memory |
 | `config`, `manifest` | all choices of a run, and where it was made |
 | `state` | everything at a boundary, and whether its parts fit together |
 | `storage` | one agent in a file, for inference |
-| `probes`, `telemetry` | diagnostics on fixed positions, and summaries |
+| `probes`, `telemetry`, `document` | diagnostics on fixed positions, summaries, and the report of a generation |
 
 ```python
 from rinchess_rl.population import Population, smoke8_config

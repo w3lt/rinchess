@@ -112,10 +112,14 @@ class Settings:
     @classmethod
     def read(cls, path: Path) -> "Settings":
         """Read a file of the notebook. Raises ``SettingsError``."""
-        found = json.loads(path.read_text())
-        names = {one.name for one in fields(cls)}
-        if type(found) is not dict or found.keys() - names:
-            raise SettingsError(f"unknown settings: {sorted(set(found) - names)}")
+        try:
+            found = json.loads(path.read_text())
+        except ValueError as error:
+            raise SettingsError(f"{path.name} is no JSON: {error}") from None
+        if type(found) is not dict:
+            raise SettingsError(f"{path.name} is no record of settings")
+        if unknown := found.keys() - {one.name for one in fields(cls)}:
+            raise SettingsError(f"unknown settings: {sorted(unknown)}")
         return cls(**found)
 
 

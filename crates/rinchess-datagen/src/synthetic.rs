@@ -10,7 +10,7 @@ use crate::{Attempt, Candidate, split_of};
 use rinchess_core::{Game, Position};
 use rinchess_rl::dataset::is_start;
 use rinchess_rl::digest::content_id;
-use rinchess_rl::encode::board;
+use rinchess_rl::encode::{Perspective, board, orient};
 use rinchess_rl::rng::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -155,19 +155,10 @@ fn place(endgame: Endgame, rng: &mut Rng) -> Result<Position, &'static str> {
 /// Identifies a position up to exchanging the colors and reflecting the files,
 /// neither of which changes the game without castling.
 fn class(position: &Position) -> String {
-    let absolute = board(position);
-    let is_black = position.side_to_move() == rinchess_core::Color::Black;
-    let as_actor: Vec<u8> = (0..64)
-        .map(|square| match (is_black, absolute[square]) {
-            (false, code) => code,
-            (true, _) => match absolute[square ^ 56] {
-                0 => 0,
-                code @ 1..=6 => code + 6,
-                code => code - 6,
-            },
-        })
-        .collect();
-    let reflected: Vec<u8> = (0..64).map(|square| as_actor[square ^ 7]).collect();
+    let is_reflected = Perspective::Actor.is_reflected(position.side_to_move());
+    let mut as_actor = [0; 64];
+    orient(&board(position), is_reflected, &mut as_actor);
+    let reflected: [u8; 64] = std::array::from_fn(|square| as_actor[square ^ 7]);
     let text =
         |codes: &[u8]| -> String { codes.iter().map(|&code| char::from(b'a' + code)).collect() };
     content_id(&text(&as_actor).min(text(&reflected)))

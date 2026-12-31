@@ -85,8 +85,6 @@ pub fn search<E: Evaluator>(
     }
 }
 
-const CLAIMS: [DrawClaim; 2] = [DrawClaim::ThreefoldRepetition, DrawClaim::FiftyMoveRule];
-
 struct Reference<'a, E> {
     game: Game,
     evaluator: &'a E,
@@ -158,7 +156,9 @@ impl<E: Evaluator> Reference<'_, E> {
 
     /// Returns 0 if a draw can be claimed now, or else the worst score.
     fn value_of_claiming(&self) -> Score {
-        let claimable = CLAIMS.iter().any(|&claim| self.game.can_claim_draw(claim));
+        let claimable = DrawClaim::ALL
+            .iter()
+            .any(|&claim| self.game.can_claim_draw(claim));
         if claimable {
             Score::DRAW
         } else {
@@ -168,7 +168,7 @@ impl<E: Evaluator> Reference<'_, E> {
 
     /// Returns 0 if a draw can be claimed with `mv`, or else the worst score.
     fn value_of_claiming_with(&self, mv: Move) -> Score {
-        let claimable = CLAIMS
+        let claimable = DrawClaim::ALL
             .iter()
             .any(|&claim| self.game.can_claim_draw_with(claim, mv));
         if claimable {

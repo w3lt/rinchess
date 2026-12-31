@@ -1,12 +1,12 @@
 """The small immutable records that say what was published."""
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
 from typing import Any
 
 from rinchess_rl.checkpoint.control import Control, Fixture
+from rinchess_rl.checkpoint.files import sha256_of
 from rinchess_rl.strict import StateError, dumps, loads, record, versions
 
 COMMIT_FORMAT = "rinchess-run-commit"
@@ -120,7 +120,7 @@ class Commit:
 
     def reference(self) -> Reference:
         """Return the name and the hash of the file."""
-        return Reference(self.id, hashlib.sha256(self.to_bytes()).hexdigest())
+        return Reference(self.id, sha256_of(self.to_bytes()))
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "Commit":

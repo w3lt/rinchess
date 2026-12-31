@@ -1,4 +1,4 @@
-"""Four learners that play each other, one complete generation at a time.
+"""Agents that learn by playing each other, one complete generation at a time.
 
     freeze and plan -> collect -> verify -> commit -> learn -> publish
 
@@ -10,16 +10,13 @@ are marked, and only the report of the last completed generation remains.
 
 import copy
 import hashlib
-import itertools
 import json
 import time
-from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Self
 
 import torch
-from torch import Tensor, nn
 
 from rinchess_rl.learning.agent import Agent
 from rinchess_rl.learning.learner import Learner
@@ -37,8 +34,9 @@ from rinchess_rl.population.collect import (
     require_schedule,
 )
 from rinchess_rl.population.config import PopulationConfig, to_json
-from rinchess_rl.population.parallel import Learned, Rows, Task, Ticket, learn_together
-from rinchess_rl.population.probes import architecture_report, greedy_agreement, state_on_cpu
+from rinchess_rl.population.document import Generation, Learning, describe_generation
+from rinchess_rl.population.parallel import Rows, Task, Ticket, learn_together
+from rinchess_rl.population.probes import architecture_report, greedy_agreement
 from rinchess_rl.population.state import (
     Ancestor,
     Boundary,
@@ -49,20 +47,22 @@ from rinchess_rl.population.state import (
 from rinchess_rl.population.storage import ExportedAgent
 from rinchess_rl.population.telemetry import (
     UpdateLog,
-    describe_decisions,
-    describe_instance,
     describe_play,
-    describe_tournament,
+    describe_samples,
     memory_report,
     synchronizer,
 )
+from rinchess_rl.population.weights import fingerprint, require_separate
 from rinchess_rl.precision import require_full_precision, use_full_precision
 from rinchess_rl.replay.episodes import PlannedGame, PlannedStart
 from rinchess_rl.replay.identity import GameId
 from rinchess_rl.replay.memory import ReplayMemory
-from rinchess_rl.replay.report import describe_starts
+from rinchess_rl.replay.report import DrawLog, DrawReport, describe_starts
 from rinchess_rl.replay.starts import Planner, pair_games
 from rinchess_rl.strict import StateError
+
+LEARNING_PHASES = ("replay to ready inputs", "learning")
+"""The phases that belong to a single learner."""
 
 
 class PopulationInvalidError(RuntimeError):
@@ -347,112 +347,33 @@ class Population:
         steps, carry = 0, before.carry
         if is_eligible:
             steps, carry = self._config.budget.spend(before.carry, insertions)
-        logs: dict[str, dict[str, Any]] = {}
-        spent: dict[str, dict[str, float]] = {}
-        learned: Learned | None = None
-        self.update_times = {}
-        if self._at_once > 1 and steps:
-            logs, learned = self._learn_together(generation, order, steps, clock)
-            phases = "replay to ready inputs", "learning"
-            for name, one in learned.results.items():
-                spent[name] = {phase: one.seconds[phase] for phase in phases}
-                self.update_times[name] = one.update_ms
-        else:
-            for name in order:
-                earlier = dict(clock.seconds)
-                logs[name] = self._learn(name, steps, clock)
-                spent[name] = {
-                    phase: clock.seconds.get(phase, 0.0) - earlier.get(phase, 0.0)
-                    for phase in ("replay to ready inputs", "learning")
-                }
+        learning = self._learn_all(generation, order, steps, clock)
         self._require_equal_updates(before.updates + steps)
-
         with clock.phase("probes"):
             probes = self._probe() if self._probes else None
-        first = before.first_eligible
-        if is_eligible and first is None:
-            first = generation
-        mateless = 0 if play["shortest_mate"] else before.mateless + 1
-        first_mate = before.first_mate
-        if first_mate is None and play["shortest_mate"]:
-            first_mate = play["shortest_mate"]["game"]
-        is_warning = mateless >= self._config.mateless_limit
-        seconds = time.perf_counter() - begin
-        budget = self._config.budget
-        document: dict[str, Any] = {
-            "run": self._config.run,
-            "label": self._config.label,
-            "configuration": self._config.digest(),
-            "generation": generation,
-            "starts": planned,
-            "games": play,
-            "agents": {
-                name: {
-                    "variant": self._config.variants[name].name,
-                    "updates_before": before.updates,
-                    "updates_after": before.updates + steps,
-                    "appearances": _appearances(expected, name),
-                    "policy": describe_decisions(
-                        collection.decisions[name],
-                        self._config.variants[name].schedule.at(before.updates),
-                    ),
-                    "insertions": new[name],
-                    "memory": self._memory.stats().agents[name],
-                    "learning": logs[name],
-                    "samples_per_insertion": steps * budget.batch_size / new[name],
-                }
-                for name in self._learners
-            },
-            "budget": {
-                "is_eligible": is_eligible,
-                "first_eligible_generation": first,
-                "warmup": self._config.warmup,
-                "cumulative_insertions": totals,
-                "new_insertions": new,
-                "all_new_insertions": insertions,
-                "replay_ratio": budget.replay_ratio,
-                "batch_size": budget.batch_size,
-                "carry_in": before.carry,
-                "carry_out": carry,
-                "carry_units_per_row": budget.units_per_row,
-                "carry_out_rows_per_learner": budget.rows(carry),
-                "scheduled_steps_per_learner": steps,
-                "completed_steps_per_learner": self._learners[order[0]].updates - before.updates,
-            },
-            "probes": probes,
-            "generations_without_mate": mateless,
-            "first_mate_of_the_run": first_mate,
-            "warnings": [f"no mate in {mateless} generations in a row"] if is_warning else [],
-            "seconds": {**clock.seconds, "all": seconds},
-            "plies_per_second_of_collection": play["plies"]
-            / sum(clock.seconds[name] for name in ("inference", "sampling", "environment")),
-            "memory": memory_report(self.device),
-        }
-        if learned is not None:  # These times overlap. The real ones are above.
-            document["learners"] = {
-                "count": len(learned.processes),
-                "agents": {name: learned.results[name].seconds for name in self._learners},
-                "processes": learned.processes,
-            }
-        layout = self._config.tournament
-        if layout is not None:  # Reports of four agents stay as they always were.
-            document["tournament"] = describe_tournament(self._config, layout, generation, starts)
-            for name, agent in document["agents"].items():
-                agent |= describe_instance(name, layout, generation, starts, episodes)
-                agent["seconds"] = {"inference": collection.seconds[name], **spent[name]}
-        report = GenerationReport(
-            generation, is_eligible, insertions, steps, carry, to_json(document)
+
+        after = _next_boundary(before, insertions, is_eligible, steps, carry, play["shortest_mate"])
+        found = Generation(
+            config=self._config,
+            before=before,
+            after=after,
+            is_eligible=is_eligible,
+            starts=starts,
+            planned=planned,
+            games=expected,
+            collection=collection,
+            episodes=episodes,
+            play=play,
+            new=new,
+            totals=totals,
+            memories=self._memory.stats().agents,
+            learning=learning,
+            probes=probes,
         )
-        return Boundary(
-            generation=generation,
-            carry=carry,
-            updates=before.updates + steps,
-            first_eligible=first,
-            eligible_insertions=before.eligible_insertions + insertions * is_eligible,
-            mateless=mateless,
-            first_mate=first_mate,
-            report=report,
-        )
+        seconds = {**clock.seconds, "all": time.perf_counter() - begin}
+        document = to_json(describe_generation(found, seconds, memory_report(self.device)))
+        report = GenerationReport(generation, is_eligible, insertions, steps, carry, document)
+        return replace(after, report=report)
 
     def _plan(self, generation: int) -> tuple[list[PlannedStart], Any]:
         """Plan all pairs from the same view."""
@@ -527,41 +448,44 @@ class Population:
             raise RuntimeError(f"the agents chose {chosen} actions in {report.plies} plies")
         return new
 
+    def _learn_all(
+        self, generation: int, order: Sequence[str], steps: int, clock: Clock
+    ) -> Learning:
+        """Perform the updates of all learners, one after the other or several at once."""
+        self.update_times = {}
+        if self._at_once > 1 and steps:
+            return self._learn_together(generation, order, steps, clock)
+        logs, seconds = {}, {}
+        for name in order:
+            earlier = dict(clock.seconds)
+            logs[name] = self._learn(name, steps, clock)
+            seconds[name] = {
+                phase: clock.seconds.get(phase, 0.0) - earlier.get(phase, 0.0)
+                for phase in LEARNING_PHASES
+            }
+        return Learning(logs, seconds)
+
     def _learn(self, name: str, steps: int, clock: Clock) -> dict[str, Any]:
         """Perform updates of one learner with rows of its own memory."""
         learner, agent = self._learners[name], self._agents[name]
-        log = UpdateLog(learner.config.gradient_limit)
-        rows: Counter[tuple[int, int]] = Counter()
-        sources: Counter[str] = Counter()
-        recent = 0
+        log, samples = UpdateLog(learner.config.gradient_limit), DrawLog()
         for _ in range(steps):
             with clock.phase("replay to ready inputs"):
                 draws = self._memory.draw(name, self._config.batch_size)
                 try:
                     transitions = self._memory.materialize(draws)
-                    # No commit happens here, so the identity of an object names a game.
-                    rows.update((id(episode), ply) for episode, ply in draws.rows)
-                    sources.update(episode.start.realized.value for episode, _ in draws.rows)
-                    recent += int(draws.is_recent.sum())
+                    samples.add(draws)
                 finally:
                     draws.release()
                 batch = transitions.encode(agent)
             with clock.phase("learning"):
                 report = learner.update(batch)
                 log.add(report, live=int((~transitions.terminated).sum()))
-        drawn = sum(rows.values())
-        return log.summary() | {
-            "samples": drawn,
-            "samples_recent": recent,
-            "samples_historical": drawn - recent,
-            "samples_by_source": dict(sorted(sources.items())),
-            "different_rows": len(rows),
-            "most_reused": max(rows.values(), default=0),
-        }
+        return log.summary() | describe_samples(samples.report())
 
     def _learn_together(
         self, generation: int, order: Sequence[str], steps: int, clock: Clock
-    ) -> tuple[dict[str, dict[str, Any]], Learned]:
+    ) -> Learning:
         """Do what ``_learn`` does for all learners, several at the same time."""
         with clock.phase("replay to ready inputs"):
             drawn = {name: self._draw_all(name, steps) for name in order}
@@ -577,28 +501,23 @@ class Population:
             # All results are here. Until now, no learner has changed.
             for name in order:
                 self._learners[name].advance(learned.results[name].state, steps)
-        return {name: learned.results[name].summary | drawn[name][1] for name in order}, learned
+        logs, seconds = {}, {}
+        for name, one in learned.results.items():
+            logs[name] = one.summary | describe_samples(drawn[name][1])
+            seconds[name] = {phase: one.seconds[phase] for phase in LEARNING_PHASES}
+            self.update_times[name] = one.update_ms
+        return Learning(logs, seconds, learned)
 
-    def _draw_all(self, name: str, steps: int) -> tuple[list[Rows], dict[str, Any]]:
-        """Draw the rows of all updates of one learner, and describe them as ``_learn`` does."""
+    def _draw_all(self, name: str, steps: int) -> tuple[list[Rows], DrawReport]:
+        """Draw the rows of all updates of one learner, and count them."""
         batches: list[Rows] = []
-        recent = 0
+        samples = DrawLog()
         for _ in range(steps):
             draws = self._memory.draw(name, self._config.batch_size)
             batches.append(draws.rows)
-            recent += int(draws.is_recent.sum())
+            samples.add(draws)
             draws.release()
-        everything = [row for batch in batches for row in batch]
-        rows = Counter((id(episode), ply) for episode, ply in everything)
-        sources = Counter(episode.start.realized.value for episode, _ in everything)
-        return batches, {
-            "samples": len(everything),
-            "samples_recent": recent,
-            "samples_historical": len(everything) - recent,
-            "samples_by_source": dict(sorted(sources.items())),
-            "different_rows": len(rows),
-            "most_reused": max(rows.values(), default=0),
-        }
+        return batches, samples.report()
 
     def _probe(self) -> dict[str, Any]:
         base = self._config.model
@@ -630,39 +549,27 @@ def require_learners(learners: int, config: PopulationConfig) -> int:
     return learners
 
 
-def _appearances(expected: Mapping[GameId, PlannedGame], name: str) -> dict[str, int]:
-    return {
-        "white": sum(game.white == name for game in expected),
-        "black": sum(game.black == name for game in expected),
-    }
-
-
-def fingerprint(network: nn.Module) -> str:
-    """Return a hash of all parameters and buffers, bit for bit."""
-    found = hashlib.sha256()
-    for name, tensor in state_on_cpu(network).items():
-        found.update(f"{name} {tensor.dtype} {tuple(tensor.shape)}".encode())
-        found.update(tensor.numpy().tobytes())
-    return found.hexdigest()
-
-
-def require_separate(learners: Mapping[str, Learner[ModelInputs]]) -> None:
-    """Raise ``RuntimeError`` if two networks or optimizers share the memory of a tensor."""
-    owners: dict[int, str] = {}
-    for name, learner in learners.items():
-        moments = [
-            value
-            for state in learner.optimizer.state.values()
-            for value in state.values()
-            if isinstance(value, Tensor)
-        ]
-        groups: dict[str, list[Tensor]] = {"moments": moments}
-        for kind, network in (("online", learner.online), ("target", learner.target)):
-            groups[kind] = [*network.parameters(), *network.buffers()]
-            groups[kind] += [p.grad for p in network.parameters() if p.grad is not None]
-        for kind, tensor in itertools.chain.from_iterable(
-            zip(itertools.repeat(kind), tensors, strict=False) for kind, tensors in groups.items()
-        ):
-            place = tensor.untyped_storage().data_ptr()
-            if place and owners.setdefault(place, f"{name} {kind}") != f"{name} {kind}":
-                raise RuntimeError(f"{name} {kind} shares memory with {owners[place]}")
+def _next_boundary(
+    before: Boundary,
+    insertions: int,
+    is_eligible: bool,
+    steps: int,
+    carry: int,
+    mate: Mapping[str, Any] | None,
+) -> Boundary:
+    """Return the boundary after a generation, still without its report."""
+    first_mate = before.first_mate
+    if first_mate is None and mate:
+        first_mate = mate["game"]
+    first = before.first_eligible
+    if first is None and is_eligible:
+        first = before.completed
+    return Boundary(
+        generation=before.completed,
+        carry=carry,
+        updates=before.updates + steps,
+        first_eligible=first,
+        eligible_insertions=before.eligible_insertions + insertions * is_eligible,
+        mateless=0 if mate else before.mateless + 1,
+        first_mate=first_mate,
+    )

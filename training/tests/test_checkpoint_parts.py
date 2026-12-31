@@ -14,7 +14,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from rinchess_rl.checkpoint import randomness  # noqa: E402
+from rinchess_rl import machine  # noqa: E402
+from rinchess_rl.checkpoint import environment, randomness  # noqa: E402
 from rinchess_rl.checkpoint.arrays import chunks, contents, parse  # noqa: E402
 from rinchess_rl.checkpoint.bundle import (  # noqa: E402
     Draft,
@@ -316,3 +317,17 @@ def test_what_forbids_to_go_on() -> None:
     assert compare_environments(pinned, pinned | {"revision": "x"}, is_strict=True)[0] == []
     for name in ("threads", "workers", "is_deterministic", "processor", "is_release_build"):
         assert compare_environments(pinned, pinned | {name: 7}, is_strict=True)[0]
+
+
+def test_the_environment_can_be_described_without_a_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    usual = describe_environment(CPU, 1, has_probes=False, is_strict=False)
+    monkeypatch.setenv("PATH", "")
+    caches = (machine.processor, machine.is_virtual_mac, environment._source)
+    for one in caches:
+        one.cache_clear()
+    found = describe_environment(CPU, 1, has_probes=False, is_strict=False)
+    for one in caches:
+        one.cache_clear()
+    assert found["revision"] is None  # Without a path, there is no git either.
+    for name in ("processor", "is_virtual_mac"):
+        assert found[name] == usual[name]
