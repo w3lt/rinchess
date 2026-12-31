@@ -191,8 +191,10 @@ By the owner at `f2cbdab`, reported on 2026-12-31, 9 runs with `--full`. Minutes
 - **8 was expected to be slightly faster than 4 and is far slower.** Runs of 20 s for each number did not
   show it. Half of its updates took over 1.5 s, and one in twenty over 21 s. The reason is not known.
 - Whether the machine swapped is not recorded by the benchmark and was not reported.
-- A usual generation is projected to take 15.8 minutes with 4 learners and 25.9 with 1. Both contain the
-  joined check, so this difference is that of parallel learning alone.
+- A usual generation is projected to take 15.8 minutes with 4 learners and 25.9 with 1. All runs contained
+  the joined check, so this difference is that of parallel learning alone.
+- **The joined check was removed afterwards**, as its gain was not larger than the noise. Whole generations
+  were not measured again without it.
 
 ## Expected
 
@@ -201,7 +203,7 @@ does not contain starting the processes, whose first update alone took 4 s in th
 
 ## Order of the work
 
-1. The joined check, which has [a text of its own](2026-12-30-joined-finite-check-design.md).
+1. The joined check, which has [a text of its own](2026-12-30-joined-finite-check-design.md), and was removed again.
 2. The new method of `Learner`.
 3. Learning in processes, with the tests of failures.
 4. Times in the report and in `generation_bench.py`.

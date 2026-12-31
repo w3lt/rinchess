@@ -339,8 +339,7 @@ uv run --locked python benchmarks/parallel_bench.py --device mps --json results/
 Layouts that need too much memory or too many cores are skipped. The minutes for all eight agents are a
 projection.
 
-On a physical Mac with an M4 Pro, 12 cores, and 24 GB, PyTorch 2.16.0, one run of 20 s for each number,
-before the check for finite numbers was joined:
+On a physical Mac with an M4 Pro, 12 cores, and 24 GB, PyTorch 2.16.0, one run of 20 s for each number:
 
 | Processes on the GPU | 1 | 2 | 3 | 4 | 5 | 6 | 8 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -351,8 +350,7 @@ What training does now was measured before and after them, with 3.06 and 3.26, s
 Eight agents need two rounds with 4 to 7 processes.
 
 **These short runs mislead about 8.** `benchmarks/generation_bench.py --full --learners` measures whole
-generations with all 5,432 updates. On the same Mac, after the check was joined, three runs of each number
-in changing order:
+generations with all 5,432 updates. On the same Mac, three runs of each number in changing order:
 
 | Learners | 1 | 4 | 8 |
 |---|---:|---:|---:|
@@ -366,7 +364,8 @@ in changing order:
 **Use `--learners 4` on this Mac.** It takes 39% less time than 1. **Do not use 8**: it takes 2.7 times as
 long as 1, because some updates wait for many seconds. The reason was not measured; memory of the GPU that
 resident memory does not show is a guess. 2, 3, and 5 to 7 were not measured with whole generations, and
-neither were other Macs.
+neither were other Macs. These runs still had another check for finite numbers, which made no measurable
+difference and is gone.
 
 ## Limits
 

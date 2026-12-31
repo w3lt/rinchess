@@ -1,8 +1,9 @@
 # One look for numbers that are not finite
 
 Status: approved. The owner agreed to do this first and apart from
-[parallel learning](2026-12-30-parallel-learning-design.md), approved it, and it is implemented. **The
-measurements that decide are still missing.**
+[parallel learning](2026-12-30-parallel-learning-design.md), and approved it. **It was implemented,
+measured, and removed again**, because it did not do what this text asks for, see
+[Measured](#measured). Its tests stay, as they hold for the usual check too.
 
 ## Why
 
@@ -47,3 +48,19 @@ changes may save the same time between operations of the GPU.
 
 It is kept only if B is faster than A, or D than C, by more than the rounds differ among themselves,
 and if neither case gets slower.
+
+## Measured
+
+By the owner on the M4 Pro, reported on 2026-12-31, 20 s for each number, revisions in the order ABBAAB.
+Updates/s, before (`0a3aec1`) and after (`da8da6e`) the change:
+
+| | Before: each round | Mean | After: each round | Mean | Difference |
+|---|---|---:|---|---:|---:|
+| `today`, twice in each round | 3.03, 3.10, 3.27, 3.38, 3.50, 3.26 | 3.26 | 3.35, 3.35, 3.39, 3.33, 3.20, 3.36 | 3.33 | +2.3% |
+| `1g` | 3.00, 3.11, 3.28 | 3.13 | 3.23, 3.79, 3.36 | 3.46 | +10.5% |
+| `4g` | 5.76, 6.06, 5.65 | 5.82 | 5.48, 6.46, 6.04 | 5.99 | +2.9% |
+
+- **No difference is larger than that among the rounds of one revision**: up to 0.47 for `today`, 0.56 for
+  `1g`, and 0.98 for `4g`. All means are higher, so a small gain is possible, but it is not shown.
+- Resident memory grew by about 9% with `today` and by 8% with `4g`.
+- `8g` was left out, as 8 learners are not recommended.
