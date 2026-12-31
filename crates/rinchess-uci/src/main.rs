@@ -3,7 +3,6 @@
 //! The program is silent until a GUI talks to it. Protocol messages go to
 //! standard output and diagnostics to standard error.
 
-mod command;
 mod options;
 mod report;
 mod session;
