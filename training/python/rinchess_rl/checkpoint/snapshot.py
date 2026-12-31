@@ -13,7 +13,6 @@ runs anything from a file.
 """
 
 import hashlib
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -349,13 +348,3 @@ def snapshot_differences(one: Snapshot, two: Snapshot) -> list[str]:
 def component_bytes(draft: Draft) -> dict[str, int]:
     """Return the size of each file of a draft."""
     return {name: sum(map(len, parts)) for name, parts in draft.files.items()}
-
-
-def digest_of(value: Any) -> str:
-    """Return the hash of some plain data."""
-    return hashlib.sha256(dumps(value)).hexdigest()
-
-
-def as_json(value: Any) -> Any:
-    """Return plain data as it is after a file, with lists instead of tuples."""
-    return json.loads(dumps(value))

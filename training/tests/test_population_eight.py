@@ -25,7 +25,7 @@ from rinchess_rl.population import (  # noqa: E402
 )
 from rinchess_rl.population import collect as collect_module  # noqa: E402
 from rinchess_rl.population.collect import collect  # noqa: E402
-from rinchess_rl.population.runner import fingerprint, require_separate  # noqa: E402
+from rinchess_rl.population.weights import fingerprint, require_separate  # noqa: E402
 from rinchess_rl.replay import Source  # noqa: E402
 from rinchess_rl.strict import StateError  # noqa: E402
 

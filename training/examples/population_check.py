@@ -28,8 +28,9 @@ from typing import Any
 import learner_check  # Also forbids moving operations to the CPU silently.
 import model_check
 import torch
-from device_check import available_devices, is_virtual_mac
+from device_check import available_devices
 from model_check import ignores_bias
+from rinchess_rl.machine import is_virtual_mac
 from rinchess_rl.model import ModelConfig, build_model, prepare, preset
 from rinchess_rl.model.sparse import entmax15
 from rinchess_rl.population import (
@@ -43,7 +44,7 @@ from rinchess_rl.population import (
     smoke_config,
 )
 from rinchess_rl.population.probes import inspection_logits, probe_observation
-from rinchess_rl.population.runner import fingerprint
+from rinchess_rl.population.weights import fingerprint
 from torch import Tensor
 
 ARCHITECTURES: dict[str, ModelConfig] = {

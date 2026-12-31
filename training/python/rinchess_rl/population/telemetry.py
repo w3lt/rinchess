@@ -17,6 +17,7 @@ from rinchess_rl.population.config import PopulationConfig
 from rinchess_rl.population.policy import Exploration
 from rinchess_rl.population.tournament import QUOTA_VERSION, ROSTER_VERSION, Tournament
 from rinchess_rl.replay.episodes import Episode, PlannedStart
+from rinchess_rl.replay.report import DrawReport
 
 QUANTILES = (0.0, 0.05, 0.25, 0.5, 0.75, 0.95, 1.0)
 
@@ -153,6 +154,21 @@ def _histogram(batches: Mapping[int, int]) -> dict[str, int]:
     for size, count in batches.items():
         found[size.bit_length() - 1] += count
     return {f"{2**one}-{2 ** (one + 1) - 1}": found[one] for one in sorted(found)}
+
+
+def describe_samples(found: DrawReport) -> dict[str, Any]:
+    """Describe the rows that one learner drew in a generation."""
+    return {
+        "samples": found.rows,
+        "samples_recent": found.recent,
+        "samples_historical": found.historical,
+        "samples_by_source": {
+            name: count
+            for name, count in sorted((one.value, n) for one, n in found.sources.items())
+        },
+        "different_rows": found.unique,
+        "most_reused": found.most_reused,
+    }
 
 
 class UpdateLog:

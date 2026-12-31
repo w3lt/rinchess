@@ -15,9 +15,10 @@ import pytest
 pytest.importorskip("torch")
 
 from mutants import mutant
-from rinchess_rl.checkpoint import files, store
+from rinchess_rl.checkpoint import files, history, store
 from rinchess_rl.checkpoint.branches import find
 from rinchess_rl.checkpoint.bundle import Draft
+from rinchess_rl.checkpoint.candidates import survey
 from rinchess_rl.checkpoint.control import (
     ConflictError,
     Control,
@@ -33,7 +34,6 @@ from rinchess_rl.checkpoint.store import (
     RunStore,
     UncertainPublicationError,
     new_id,
-    survey,
 )
 from rinchess_rl.strict import StateError, dumps
 
@@ -119,6 +119,20 @@ def test_a_run_is_what_was_published(tmp_path: Path) -> None:
     lines = (tmp_path / "a" / "generations.jsonl").read_text().splitlines()
     assert [json.loads(one)["generation"] for one in lines] == [0, 1, 2]
     assert not list((tmp_path / "a" / "staging").iterdir())
+
+
+def test_a_commit_that_nobody_could_read_is_not_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = new(tmp_path / "a", 1)
+    old = run.head
+    monkeypatch.setattr(store, "SMALL", 4096)
+    pending = tuple(Fixture(old.snapshot.id, "d", f"{number:03d}") for number in range(100))
+    with pytest.raises(PublicationError, match=r"more than 4096.*is still valid"):
+        advance(run, control=Control(pending))
+    run.close()
+    with RunStore.open(tmp_path / "a", reserve=0) as again:
+        assert again.head == old
 
 
 @pytest.mark.parametrize("step", BEFORE)
@@ -691,7 +705,7 @@ def test_trusting_the_newest_directory_would_be_noticed(
         "max((Commit.from_bytes(one.read_bytes()) for one in (directory / 'commits').iterdir()), "
         "key=lambda one: one.sequence).reference()\n    found: list"
     )
-    broken = mutant(store, old, new_text)
+    broken = mutant(history, old, new_text)
     monkeypatch.setattr(store, "read_history", broken.read_history)
     with pytest.raises(AssertionError):
         test_the_newest_directory_means_nothing(tmp_path)

@@ -107,17 +107,17 @@ def train(run: ManagedRun, options: argparse.Namespace) -> None:
     print(f"run {run.config.run}, configuration {run.config.identity()[:16]}")
     print(f"completed before: {first}, next generation: {first}")
     try:
-        count = options.generations
+        generations = options.generations
         if run.evaluation is not None:
-            count = min(count, max(run.evaluation.limit - first, 0))
-        if count:
-            estimate = run.require_space(count)
+            generations = min(generations, max(run.evaluation.limit - first, 0))
+        if generations:
+            estimate = run.require_space(generations)
             print(f"needs at most {estimate / 2**20:,.0f} MiB more on the disk")
         elif run.evaluation is not None:
             run.require_space(0)
         begin, last = time.monotonic(), 0.0
         is_settled = evaluate(run, options, begin)
-        for _ in range(count):
+        for _ in range(generations):
             if not is_settled:
                 break
             used = time.monotonic() - begin

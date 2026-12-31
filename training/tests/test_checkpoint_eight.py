@@ -27,6 +27,7 @@ from rinchess_rl.checkpoint import (  # noqa: E402
     verify,
     verify_snapshot,
 )
+from rinchess_rl.checkpoint.identity import RUN_VERSIONS, check_identity  # noqa: E402
 from rinchess_rl.population import (  # noqa: E402
     EIGHT_FREE,
     VARIANTS,
@@ -180,7 +181,7 @@ def test_versions_tell_older_programs(played: Path, tmp_path: Path) -> None:
     assert json.loads((tmp_path / "four/run.json").read_bytes())["version"] == 1
     for version in (1, 3):
         with pytest.raises(StateError, match="version"):
-            session.check_identity(identity | {"version": version})
+            check_identity(identity | {"version": version})
         with pytest.raises(StateError, match="version"):
             snapshot_with(played, tmp_path / str(version), version)
 
@@ -304,4 +305,4 @@ def test_exports_and_reports_of_eight_fit_the_estimate(tmp_path: Path) -> None:
     assert 1 << 20 < size - numbers < 8 * session.AGENT_BYTES
     report = 2 * len(done.report.document)
     assert 1 << 18 < report < 8 * session.REPORT_BYTES
-    assert snapshot.SNAPSHOT_VERSIONS == session.RUN_VERSIONS == (1, 2)
+    assert snapshot.SNAPSHOT_VERSIONS == RUN_VERSIONS == (1, 2)

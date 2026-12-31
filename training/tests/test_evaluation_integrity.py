@@ -21,6 +21,7 @@ from rinchess_rl.checkpoint import (  # noqa: E402
     StateError,
     evaluations,
     recover,
+    reports,
     verify,
 )
 from rinchess_rl.checkpoint.control import Fixture  # noqa: E402
@@ -390,7 +391,7 @@ def test_every_damage_of_a_report_is_repaired(
         head = run.store.head
         for name, damage in damages.items():
             damage()
-            assert evaluations.damaged_reports(run.store, run.config, run.evaluation) == [
+            assert reports.damaged_reports(run.store, run.config, run.evaluation) == [
                 report.name
             ], name
             done = run.evaluate()

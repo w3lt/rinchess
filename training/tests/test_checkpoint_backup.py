@@ -34,6 +34,7 @@ from rinchess_rl.checkpoint import (  # noqa: E402
     verify,
 )
 from rinchess_rl.checkpoint.backup import KEEP, Pack, Receipt  # noqa: E402
+from rinchess_rl.checkpoint.files import sha256_of  # noqa: E402
 from rinchess_rl.evaluation import Cadence  # noqa: E402
 from rinchess_rl.strict import StateError, dumps  # noqa: E402
 
@@ -492,7 +493,7 @@ def test_a_pack_cannot_write_elsewhere(two: Path, tmp_path: Path, name: str) -> 
         archive.addfile(info, io.BytesIO(b"x"))
     content = data.getvalue()
     (two / "packs" / pack.name).write_bytes(content)
-    forged = replace(pack, bytes=len(content), sha256=backup._digest(content))
+    forged = replace(pack, bytes=len(content), sha256=sha256_of(content))
     packs = tuple(forged if one == pack else one for one in newest.packs)
     path = two / "receipts" / f"{newest.id}.json"
     path.write_bytes(replace(newest, packs=packs).to_bytes())
@@ -512,7 +513,7 @@ def test_a_receipt_is_read_exactly(two: Path) -> None:
     with pytest.raises(StateError, match="checksum"):
         Receipt.from_bytes(receipt.to_bytes().replace(b'"completed":3', b'"completed":4'))
     with pytest.raises(StateError):
-        Receipt.from_bytes(dumps({"receipt": {}, "sha256": backup._digest(b"{}")}))
+        Receipt.from_bytes(dumps({"receipt": {}, "sha256": sha256_of(b"{}")}))
 
 
 # The lease

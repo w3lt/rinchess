@@ -45,8 +45,8 @@ from rinchess_rl.population.probes import (  # noqa: E402
     state_on_cpu,
     with_weights,
 )
-from rinchess_rl.population.runner import fingerprint  # noqa: E402
 from rinchess_rl.population.storage import export_state, import_state  # noqa: E402
+from rinchess_rl.population.weights import fingerprint  # noqa: E402
 
 TINY = preset("tiny")
 

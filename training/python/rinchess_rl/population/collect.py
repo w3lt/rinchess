@@ -140,7 +140,7 @@ class Collection:
     padded_actions: int
     """Places for actions in evaluated batches that no row needed."""
     environment_steps: int
-    seconds: Counter[str] = field(default_factory=Counter)
+    seconds: dict[str, float] = field(default_factory=dict)
     """How long the evaluations of each agent took."""
 
 
@@ -168,6 +168,7 @@ def collect(
     playing: dict[int, PlannedGame] = {}
     randoms: dict[tuple[int, str], _native.Rng] = {}
     found = Collection([], {name: Decisions() for name in sorted(actors)}, Counter(), 0, 0)
+    found.seconds |= dict.fromkeys(actors, 0.0)
     free = list(range(slots))
     while waiting or playing:
         with clock.phase("environment"):
@@ -185,7 +186,7 @@ def collect(
                 with clock.phase("inference"):
                     seen = take_rows(observation, part)
                     q = actors[agent].values(seen)
-                found.seconds[agent] += clock.seconds["inference"] - begin  # type: ignore[assignment]
+                found.seconds[agent] += clock.seconds["inference"] - begin
                 with clock.phase("sampling"):
                     chances = action_probabilities(
                         q, seen.legal_mask, [explorations[agent]] * len(part)

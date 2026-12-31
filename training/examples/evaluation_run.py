@@ -18,8 +18,8 @@ from pathlib import Path
 from checkpoint_run import require_ignored, usable_device
 from population_run import count
 from rinchess_rl.checkpoint import BusyError, RunStore, StateError, exhibit, report_files
-from rinchess_rl.checkpoint.evaluations import write_files
-from rinchess_rl.checkpoint.session import check_identity, evaluation_of
+from rinchess_rl.checkpoint.identity import check_identity, evaluation_of
+from rinchess_rl.checkpoint.reports import write_files
 
 
 def report(options: argparse.Namespace) -> dict[str, bytes]:

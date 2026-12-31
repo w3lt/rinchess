@@ -5,6 +5,7 @@
 learner would have seen while the games were played. ``REPLAY.md`` defines all of this.
 """
 
+from rinchess_rl.replay.config import ReplayConfig
 from rinchess_rl.replay.episodes import (
     Ending,
     Episode,
@@ -34,7 +35,6 @@ from rinchess_rl.replay.memory import (
     Draws,
     MemoryStats,
     ParentView,
-    ReplayConfig,
     ReplayMemory,
     StaleHandleError,
 )

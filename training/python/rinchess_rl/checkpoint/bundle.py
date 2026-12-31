@@ -4,14 +4,20 @@ Snapshots and exports are bundles. A bundle is flat, so no name in a manifest ca
 else, and it contains exactly the files of its manifest.
 """
 
-import hashlib
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from rinchess_rl.checkpoint.files import FileInfo, names_in, read_file, sync_directory, write_new
+from rinchess_rl.checkpoint.files import (
+    FileInfo,
+    names_in,
+    read_file,
+    sha256_of,
+    sync_directory,
+    write_new,
+)
 from rinchess_rl.checkpoint.records import Reference
 from rinchess_rl.strict import StateError, dumps, items, loads, record
 
@@ -78,7 +84,7 @@ def read_manifest(directory: Path, reference: Reference) -> dict[str, Any]:
         raise StateError(f"{directory.name} is not {reference.id}")
     names_in(directory)
     data = read_file(directory / MANIFEST, MANIFEST_LIMIT)
-    if hashlib.sha256(data).hexdigest() != reference.sha256:
+    if sha256_of(data) != reference.sha256:
         raise StateError(f"the checksum of the manifest of {reference.id} is wrong")
     found = loads(data, "the manifest")
     if type(found) is not dict or found.get("id") != reference.id:
@@ -101,8 +107,8 @@ def file_infos(manifest: Mapping[str, Any]) -> list[FileInfo]:
     return found
 
 
-def read_bundle(directory: Path, reference: Reference) -> tuple[dict[str, Any], dict[str, bytes]]:
-    """Return the manifest and the verified content of all files. Raises ``StateError``."""
+def _listed(directory: Path, reference: Reference) -> tuple[dict[str, Any], list[FileInfo]]:
+    """Return a manifest and its files, which must be all files that are there."""
     manifest = read_manifest(directory, reference)
     infos = file_infos(manifest)
     expected = {MANIFEST, *(one.path for one in infos)}
@@ -110,6 +116,12 @@ def read_bundle(directory: Path, reference: Reference) -> tuple[dict[str, Any], 
         raise StateError(
             f"{reference.id} has unknown or missing files: {sorted(found ^ expected)[:4]}"
         )
+    return manifest, infos
+
+
+def read_bundle(directory: Path, reference: Reference) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """Return the manifest and the verified content of all files. Raises ``StateError``."""
+    manifest, infos = _listed(directory, reference)
     return manifest, {
         one.path: read_file(directory / one.path, _limit(one.path), one) for one in infos
     }
@@ -117,10 +129,7 @@ def read_bundle(directory: Path, reference: Reference) -> tuple[dict[str, Any], 
 
 def check_bundle(directory: Path, reference: Reference) -> dict[str, Any]:
     """Verify all checksums, and return the manifest. Keeps one file in memory at a time."""
-    manifest = read_manifest(directory, reference)
-    infos = file_infos(manifest)
-    if names_in(directory) != {MANIFEST, *(one.path for one in infos)}:
-        raise StateError(f"{reference.id} has unknown or missing files")
+    manifest, infos = _listed(directory, reference)
     for one in infos:
         read_file(directory / one.path, _limit(one.path), one)
     return manifest

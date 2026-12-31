@@ -28,17 +28,19 @@ from rinchess_rl.checkpoint import (  # noqa: E402
     RunStore,
     StateError,
     bundle,
+    contestants,
     evaluations,
     exhibit,
     fork,
     inspect,
     recover,
     report_files,
+    reports,
     session,
     verify,
 )
+from rinchess_rl.checkpoint.identity import check_identity, evaluation_of  # noqa: E402
 from rinchess_rl.checkpoint.randomness import capture_random  # noqa: E402
-from rinchess_rl.checkpoint.session import check_identity, evaluation_of  # noqa: E402
 from rinchess_rl.checkpoint.snapshot import Snapshot, read_snapshot  # noqa: E402
 from rinchess_rl.evaluation import (  # noqa: E402
     EvaluationError,
@@ -202,7 +204,7 @@ def test_the_evaluation_changes_no_training(runs: Path) -> None:
 
 
 def test_global_random_numbers_survive_errors(copy: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(evaluations, "NetworkActor", Greedy)
+    monkeypatch.setattr(contestants, "NetworkActor", Greedy)
     with resumed(copy("due")) as run:
         before = capture_random(torch.device("cpu"))
         run.evaluate(limited(3))
@@ -212,7 +214,7 @@ def test_global_random_numbers_survive_errors(copy: Any, monkeypatch: pytest.Mon
             raise EvaluationError("a test")
 
         with monkeypatch.context() as patch:
-            patch.setattr(evaluations, "check_games", fail)
+            patch.setattr(contestants, "check_games", fail)
             with pytest.raises(EvaluationError):
                 run.evaluate()
         assert capture_random(torch.device("cpu")).differences(before) == []
@@ -313,7 +315,7 @@ def test_a_failed_report_loses_nothing(copy: Any, monkeypatch: pytest.MonkeyPatc
 
     with resumed(place) as run:
         with monkeypatch.context() as patch:
-            patch.setattr(evaluations, "write_files", fail)
+            patch.setattr(reports, "write_files", fail)
             assert "no space" in run.evaluate().warnings[0]
         assert len(run.evaluate().reports) == 4
 
@@ -386,7 +388,7 @@ def test_a_forged_set_with_right_checksums_is_refused(
             files = {**files, "alpha1.pt": files["alpha2.pt"], "alpha2.pt": files["alpha1.pt"]}
             return manifest, files
 
-        monkeypatch.setattr(evaluations, "read_bundle", exchanged)
+        monkeypatch.setattr(contestants, "read_bundle", exchanged)
         with pytest.raises(StateError, match=r"alpha1\.pt contains alpha2"):
             run.evaluate()
         assert len(run.control.pending) == PAIRS[4]

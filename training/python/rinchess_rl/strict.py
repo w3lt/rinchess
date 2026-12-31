@@ -11,6 +11,8 @@ from typing import Any
 
 NUMBER = (int, float)
 """The kinds of a real number in a record."""
+OPTIONAL_INT = (int, NoneType)
+OPTIONAL_TEXT = (str, NoneType)
 
 
 class StateError(ValueError):
@@ -93,7 +95,3 @@ def versions(value: Mapping[str, Any], label: str, /, **expected: Any) -> None:
             raise StateError(
                 f"{label}: {name} is {value.get(name)!r}, and this version only reads {wanted!r}"
             )
-
-
-OPTIONAL_INT = (int, NoneType)
-OPTIONAL_TEXT = (str, NoneType)

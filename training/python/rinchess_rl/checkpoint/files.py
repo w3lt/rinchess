@@ -36,6 +36,11 @@ class FileInfo:
     sha256: str
 
 
+def sha256_of(data: bytes) -> str:
+    """Return the hash of some bytes, as manifests and references contain it."""
+    return hashlib.sha256(data).hexdigest()
+
+
 def sync(descriptor: int) -> None:
     """Wait until the system has given everything to the drive, and the drive has stored it."""
     if hasattr(fcntl, "F_FULLFSYNC"):
@@ -99,7 +104,7 @@ def read_file(path: Path, limit: int, expected: FileInfo | None = None) -> bytes
             raise StateError(f"{path.name} cannot be read: {error.strerror}") from None
     if len(data) != found.st_size:
         raise StateError(f"{path.name} changed while it was read")
-    if expected is not None and hashlib.sha256(data).hexdigest() != expected.sha256:
+    if expected is not None and sha256_of(data) != expected.sha256:
         raise StateError(f"the checksum of {path.name} is wrong")
     return data
 
