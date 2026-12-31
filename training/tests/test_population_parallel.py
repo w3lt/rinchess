@@ -260,10 +260,62 @@ def test_an_error_after_another_agent_has_returned_loses_everything(
 
 
 def interrupt() -> None:
-    """Do what Ctrl-C does to the main thread."""
-    main = threading.main_thread().ident
-    assert main is not None
-    signal.pthread_kill(main, signal.SIGINT)
+    """Do what Ctrl-C does. The system chooses the thread that gets it."""
+    os.kill(os.getpid(), signal.SIGINT)
+
+
+@pytest.fixture
+def other_thread() -> Iterator[None]:
+    """Have another thread, as PyTorch does, that gets Ctrl-C while the main one blocks it."""
+    is_over = threading.Event()
+    thread = threading.Thread(target=is_over.wait, daemon=True)
+    thread.start()
+    yield
+    is_over.set()
+    thread.join()
+
+
+@pytest.mark.usefixtures("marks", "other_thread")
+def test_ctrl_c_waits_whichever_thread_gets_it() -> None:
+    usual, steps = signal.getsignal(signal.SIGINT), []
+
+    def block() -> None:
+        with parallel._uninterrupted():
+            for _ in range(2):
+                interrupt()
+                time.sleep(0.05)
+            steps.append("whole block")
+        steps.append("too late")
+
+    with pytest.raises(KeyboardInterrupt):
+        block()
+    assert steps == ["whole block"]
+    assert signal.getsignal(signal.SIGINT) is usual
+    assert signal.SIGINT not in signal.pthread_sigmask(signal.SIG_BLOCK, ())
+
+
+@pytest.mark.usefixtures("marks", "other_thread")
+def test_ctrl_c_reaches_the_handler_of_the_program_later() -> None:
+    seen: list[int] = []
+    signal.signal(signal.SIGINT, lambda number, _: seen.append(number))
+    with parallel._uninterrupted():
+        interrupt()
+        time.sleep(0.05)
+        assert seen == []
+    assert seen == [signal.SIGINT]
+
+
+def test_blocks_without_interruptions_work_in_any_thread() -> None:
+    usual, done = signal.getsignal(signal.SIGINT), []
+
+    def block() -> None:
+        with parallel._uninterrupted():
+            done.append(signal.getsignal(signal.SIGINT) is usual)
+
+    thread = threading.Thread(target=block)
+    thread.start()
+    thread.join()
+    assert done == [True]
 
 
 def interrupt_after(marks: Path, *names: str) -> threading.Thread:
@@ -279,6 +331,7 @@ def interrupt_after(marks: Path, *names: str) -> threading.Thread:
     return thread
 
 
+@pytest.mark.usefixtures("other_thread")
 def test_ctrl_c_while_processes_start(marks: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MISBEHAVIOR", "hang")
     start, started = parallel._start, []
@@ -295,6 +348,7 @@ def test_ctrl_c_while_processes_start(marks: Path, monkeypatch: pytest.MonkeyPat
     assert len(started) == 4  # Two of the lost generation, and two of the one afterwards.
 
 
+@pytest.mark.usefixtures("other_thread")
 def test_ctrl_c_while_agents_learn(marks: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MISBEHAVIOR", "hang")
     thread = interrupt_after(marks, "learning alpha")
@@ -302,6 +356,7 @@ def test_ctrl_c_while_agents_learn(marks: Path, monkeypatch: pytest.MonkeyPatch)
     thread.join()
 
 
+@pytest.mark.usefixtures("other_thread")
 def test_ctrl_c_twice_while_processes_end(marks: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MISBEHAVIOR", "stubborn")
     monkeypatch.setattr(parallel, "PATIENCE", 0.5)

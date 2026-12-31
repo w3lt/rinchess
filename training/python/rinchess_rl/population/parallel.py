@@ -10,6 +10,7 @@ No process is ever left behind, and a process ends by itself if the main process
 
 import multiprocessing
 import signal
+import threading
 import time
 import traceback
 from collections import deque
@@ -223,12 +224,26 @@ def work(pipe: Connection, name: str) -> None:
 
 @contextmanager
 def _uninterrupted() -> Iterator[None]:
-    """Let Ctrl-C wait until the block has ended. New processes never see it at all."""
+    """Let Ctrl-C wait until the block has ended. New processes never see it at all.
+
+    They inherit that this thread blocks it. Here that is not enough: PyTorch has other threads, one
+    of them gets the signal instead, and Python still calls the handler in the main thread. So
+    the handler waits too. No other thread than the main one is ever interrupted, or may do that.
+    """
+    usual, seen = signal.getsignal(signal.SIGINT), []
+    is_replaced = callable(usual) and threading.current_thread() is threading.main_thread()
+    if is_replaced:
+        signal.signal(signal.SIGINT, lambda *one: seen.append(one))
     before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
     try:
         yield
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
+        if is_replaced:
+            signal.signal(signal.SIGINT, usual)
+            if seen:  # Several of them count once.
+                assert callable(usual)
+                usual(*seen[0])
 
 
 def _start(device: torch.device) -> _Worker:

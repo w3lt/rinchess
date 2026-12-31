@@ -301,7 +301,7 @@ Reports of eight instances have more. `tournament` says for each pair whether it
 requested, realized, and replaced. Each agent has its `family`, `replica`, and `template`, which is the
 variant at the beginning, next to its present `variant`; its games and plies against each of the seven
 `opponents`; `pairs_by_quotas`; its own `starts`, each counted once for its two games; and the `seconds` of
-its evaluations and updates.
+its evaluations and updates. If several agents learned at the same time, those of updates overlap too.
 
 After three generations without a mate there is a warning. It changes nothing.
 

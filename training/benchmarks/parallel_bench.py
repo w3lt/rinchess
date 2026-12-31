@@ -16,6 +16,10 @@ The table also says how long all eight agents would need. Each agent stays in on
 as rounding differs between devices. **That is a projection**: it ignores that processes get faster
 when others are done, how agents get their batches, and that a machine gets slower when it is hot.
 Use ``--seconds 60`` to see some of the latter. Close other programs, and pause training.
+
+**Do not choose a number of learners by this table alone.** On an M4 Pro, eight looked as fast as
+four here, and were several times slower in whole generations. ``generation_bench.py --full
+--learners`` measures those.
 """
 
 import argparse
