@@ -1,7 +1,7 @@
 # Several agents learn at the same time
 
-Status: amended after the review of 2026-12-30, approved by the owner, and implemented. **The
-measurements that decide are still missing.**
+Status: amended after the review of 2026-12-30, approved by the owner, implemented, and
+measured on the owner's M4 Pro. **4 learners are recommended there**, see [Measured](#measured).
 
 ## Why
 
@@ -177,9 +177,26 @@ The number to recommend is the smallest one within 3% of the fastest. **We expec
 
 Only the M4 Pro is supported for now. The M5 with 16 GB was not measured.
 
+## Measured
+
+By the owner at `f2cbdab`, reported on 2026-12-31, 9 runs with `--full`. Minutes of a whole generation:
+
+| Learners | Round 1 | Round 2 | Round 3 | Mean | Against 1 |
+|---|---:|---:|---:|---:|---:|
+| 1 | 29.50 | 29.39 | 29.60 | 29.50 | |
+| 4 | 18.08 | 18.14 | 17.84 | 18.02 | 39% less |
+| 8 | 85.63 | 68.05 | 87.21 | 80.30 | 2.7 times as long |
+
+- `learner_check.py --require mps` passed, and 4 learners pass the limit of 25%.
+- **8 was expected to be slightly faster than 4 and is far slower.** Runs of 20 s for each number did not
+  show it. Half of its updates took over 1.5 s, and one in twenty over 21 s. The reason is not known.
+- Whether the machine swapped is not recorded by the benchmark and was not reported.
+- A usual generation is projected to take 15.8 minutes with 4 learners and 25.9 with 1. Both contain the
+  joined check, so this difference is that of parallel learning alone.
+
 ## Expected
 
-About 18 to 19 minutes for a usual generation with 4 learners instead of 31. This is a projection. It
+This was written before the measurements. About 18 to 19 minutes for a usual generation with 4 learners instead of 31. This is a projection. It
 does not contain starting the processes, whose first update alone took 4 s in the measured generation.
 
 ## Order of the work

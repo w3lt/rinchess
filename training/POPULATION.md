@@ -253,7 +253,9 @@ numbers of insertions, so their own ratios differ; reports contain them.
 ### Several learners at the same time
 
 With `Population(..., learners=N)`, or `--learners N` of `examples/checkpoint_run.py`, N agents learn at the
-same time, each in a process of its own. The default is 1, which starts no process.
+same time, each in a process of its own. The default is 1, which starts no process. **On an M4 Pro with
+24 GB, 4 takes 39% less time for a whole generation, and 8 takes 2.7 times as long as 1**, see
+[LEARNING.md](LEARNING.md#several-learners-at-once). Measure other machines before using more than 1.
 
 1. The main process draws the rows of all updates, agent by agent, from the same random numbers as
    always. Nobody else draws, so it does not matter who is done first.

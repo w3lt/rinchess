@@ -348,8 +348,25 @@ before the check for finite numbers was joined:
 | resident memory of all, MiB | 613 | 1,042 | 1,564 | 2,152 | 2,621 | 3,192 | 4,202 |
 
 What training does now was measured before and after them, with 3.06 and 3.26, so a few percent mean nothing.
-Eight agents need two rounds with 4 to 7 processes. `benchmarks/generation_bench.py --learners` measures
-whole generations, and **those have not been measured on a physical Mac yet**.
+Eight agents need two rounds with 4 to 7 processes.
+
+**These short runs mislead about 8.** `benchmarks/generation_bench.py --full --learners` measures whole
+generations with all 5,432 updates. On the same Mac, after the check was joined, three runs of each number
+in changing order:
+
+| Learners | 1 | 4 | 8 |
+|---|---:|---:|---:|
+| whole generation, minutes, mean | 29.5 | **18.0** | 80.3 |
+| each run | 29.5, 29.4, 29.6 | 18.1, 18.1, 17.8 | 85.6, 68.1, 87.2 |
+| updates/s of all, with their batches, mean | 3.38 | 5.89 | 1.17 |
+| one update, median, ms | 278 to 280 | 606 to 613 | 1,520 to 1,773 |
+| 95% of the updates below, ms | 305 to 317 | 661 to 662 | 21,030 to 27,843 |
+| largest resident memory of all, MiB | 4,287 | 6,639 | 7,992 |
+
+**Use `--learners 4` on this Mac.** It takes 39% less time than 1. **Do not use 8**: it takes 2.7 times as
+long as 1, because some updates wait for many seconds. The reason was not measured; memory of the GPU that
+resident memory does not show is a guess. 2, 3, and 5 to 7 were not measured with whole generations, and
+neither were other Macs.
 
 ## Limits
 
