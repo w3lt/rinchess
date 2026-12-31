@@ -30,7 +30,7 @@ from rinchess_rl.model.encoders import (  # noqa: E402
 )
 from rinchess_rl.model.inputs import RELATION_SCALES, scaled_relations  # noqa: E402
 from rinchess_rl.model.layers import initialize  # noqa: E402
-from rinchess_rl.tensors import pair_channels  # noqa: E402
+from rinchess_rl.tensors import pair_channels, pair_tensors  # noqa: E402
 
 TINY = preset("tiny")
 
@@ -238,7 +238,8 @@ def test_the_baseline_gets_all_pairs_of_squares() -> None:
     inputs = prepare(observation, config, perspective="actor")
     assert inputs.piece_to_square is inputs.piece_to_piece is None
     assert inputs.square_to_square is not None
-    dense = scaled_relations(observation.pieces, config, "cpu")
+    pairs = pair_tensors(pair_features(observation.pieces, config.relations), "cpu")
+    dense = scaled_relations(pairs, torch.from_numpy(observation.pieces))
     torch.testing.assert_close(inputs.square_to_square, dense.permute(0, 2, 3, 1))
 
 

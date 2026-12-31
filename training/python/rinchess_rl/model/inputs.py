@@ -4,6 +4,7 @@ Everything that depends on data and not on parameters happens here, outside the
 differentiable part. A batch can be prepared once and evaluated many times.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from typing import Any
 
@@ -12,11 +13,17 @@ import torch
 from numpy.typing import NDArray
 from torch import Tensor
 
-from rinchess_rl._native import NO_SQUARE
 from rinchess_rl.env import CONTEXT_FIELDS, Observation
 from rinchess_rl.model.config import ModelConfig
 from rinchess_rl.relations import pair_features
-from rinchess_rl.tensors import model_inputs, pair_channels, share
+from rinchess_rl.tensors import (
+    PairTensors,
+    length,
+    pair_tensors,
+    raw_inputs,
+    stack_channels,
+    widen,
+)
 
 RELATION_SCALES = {
     "file_delta": 7.0,
@@ -90,20 +97,36 @@ def prepare(
     if perspective != "actor":
         raise ValueError(f"the networks need the perspective 'actor', not {perspective!r}")
     check_shapes(observation, config)
-    square, mask, slot = pack_pieces(observation.pieces)
-    piece_square, piece_mask = share(square).to(device), share(mask).to(device)
+    pairs = PairTensors()
+    if config.uses_relations:
+        pairs = pair_tensors(pair_features(observation.pieces, config.relations), device)
+    piece_index = torch.arange(count_pieces(observation.pieces), device=device)
+    return assemble(raw_inputs(observation, device), pairs, piece_index, config)
+
+
+def assemble(
+    arrays: Mapping[str, Tensor], pairs: PairTensors, piece_index: Tensor, config: ModelConfig
+) -> ModelInputs:
+    """Turn what the native code computes into what a network needs, all on one device.
+
+    ``arrays`` are ``raw_inputs``, and ``piece_index`` is ``0, 1, 2, ...`` with one number for
+    each of ``count_pieces``. Exported agents contain this function, so nothing in it may
+    depend on the size of a batch, except by the shapes of tensors.
+    """
+    pieces = arrays["pieces"]
+    square, mask, slot = pack_pieces(pieces, piece_index)
     to_square = to_piece = dense = None
     if config.uses_relations:
-        relations = scaled_relations(observation.pieces, config, device)
+        relations = scaled_relations(pairs, pieces)
         if config.backbone == "square":
             dense = relations.permute(0, 2, 3, 1).contiguous()
         else:
-            to_square, to_piece = gather_relations(relations, piece_square, piece_mask)
+            to_square, to_piece = gather_relations(relations, square, mask)
     return ModelInputs(
-        **model_inputs(observation, device),
-        piece_square=piece_square,
-        piece_mask=piece_mask,
-        piece_slot=share(slot).to(device),
+        **widen(arrays),
+        piece_square=square,
+        piece_mask=mask,
+        piece_slot=slot,
         piece_to_square=to_square,
         piece_to_piece=to_piece,
         square_to_square=dense,
@@ -129,30 +152,33 @@ def check_shapes(observation: Observation, config: ModelConfig) -> None:
             raise ValueError(f"{name} has the shape {found} instead of {shape}")
 
 
-def pack_pieces(
-    pieces: NDArray[np.uint8],
-) -> tuple[NDArray[np.int64], NDArray[np.bool_], NDArray[np.int64]]:
-    """Return ``piece_square``, ``piece_mask``, and ``piece_slot`` of ``ModelInputs``."""
+def count_pieces(pieces: NDArray[np.uint8]) -> int:
+    """Return the largest number of pieces on a board, but at least 1."""
+    return max(1, int((pieces > 0).sum(axis=1).max(initial=0)))
+
+
+def pack_pieces(pieces: Tensor, piece_index: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+    """Return ``piece_square``, ``piece_mask``, and ``piece_slot`` of ``ModelInputs``.
+
+    No board may have more pieces than ``piece_index`` has numbers, or some would be lost.
+    """
     occupied = pieces > 0
-    counts = occupied.sum(axis=1)
-    width = max(1, int(counts.max(initial=0)))
-    mask = np.arange(width) < counts[:, None]
-    # A stable sort puts the occupied squares first and keeps their order.
-    square = np.argsort(~occupied, axis=1, kind="stable")[:, :width].astype(np.int64)
-    square[~mask] = 0
-    slot = np.full((len(pieces), NO_SQUARE + 1), width, dtype=np.int64)
-    board, number = np.nonzero(mask)
-    slot[board, square[board, number]] = number
-    return square, mask, slot
+    index = torch.arange(64, device=pieces.device)
+    # Occupied squares come first in their order. All keys differ, so every way to sort
+    # them has the same result.
+    key = torch.where(occupied, index, index + 64).sort(dim=1).values[:, : piece_index.shape[0]]
+    mask = key < 64
+    none = length(piece_index)
+    slot = torch.where(occupied, occupied.long().cumsum(dim=1) - 1, none)
+    slot = torch.cat([slot, none.expand(slot.shape[0], 1)], dim=1)  # For ``NO_SQUARE``.
+    return key.masked_fill(~mask, 0), mask, slot
 
 
-def scaled_relations(
-    pieces: NDArray[np.uint8], config: ModelConfig, device: torch.device | str
-) -> Tensor:
+def scaled_relations(pairs: PairTensors, pieces: Tensor) -> Tensor:
     """Return the features of all pairs of squares, ``[B, C, 64, 64]``, at most 1."""
-    channels, names = pair_channels(pair_features(pieces, config.relations), pieces, device)
+    channels, names = stack_channels(pairs, pieces)
     scales = [RELATION_SCALES.get(name, 1.0) for name in names]
-    return channels / torch.tensor(scales, device=device)[:, None, None]
+    return channels / torch.tensor(scales, device=pieces.device)[:, None, None]
 
 
 def gather_relations(relations: Tensor, square: Tensor, mask: Tensor) -> tuple[Tensor, Tensor]:

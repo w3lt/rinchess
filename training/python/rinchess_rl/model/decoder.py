@@ -83,7 +83,7 @@ class ActionEncoder(nn.Module):
 
 def with_sentinel(tokens: Tensor, sentinel: Tensor) -> Tensor:
     """Append one learned token to every board, for indices that mean nothing."""
-    return torch.cat([tokens, sentinel.expand(len(tokens), 1, -1)], dim=1)
+    return torch.cat([tokens, sentinel.expand(tokens.shape[0], 1, -1)], dim=1)
 
 
 def take(tokens: Tensor, index: Tensor) -> Tensor:
@@ -102,7 +102,7 @@ class GlobalPool(nn.Module):
 
     def forward(self, tokens: Tensor) -> Tensor:
         """Turn ``[B, K, D]`` into ``[B, 1, D]``."""
-        found: Tensor = self.read(self.query.expand(len(tokens), 1, -1), tokens, None)
+        found: Tensor = self.read(self.query.expand(tokens.shape[0], 1, -1), tokens, None)
         return found
 
 
@@ -199,7 +199,7 @@ class RelationalDecoder(nn.Module):
                 part = block(part, shared)
             return part
 
-        parts = torch.split(actions, self.chunk or actions.shape[1], dim=1)
+        parts = torch.split(actions, self.chunk, dim=1) if self.chunk else (actions,)
         return torch.cat([maybe_checkpoint(self.checkpoint, decode, part) for part in parts], dim=1)
 
 

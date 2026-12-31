@@ -62,24 +62,26 @@ Rust 2024, `ort` 2.0.0-rc.15.
 - `tensors.length(index: Tensor) -> Tensor`: the length of `0, 1, 2, ...` as a tensor and never as a constant of
   an exported graph.
 - `tensors.widen(tensors: Mapping[str, Tensor]) -> dict[str, Tensor]`: `CATEGORIES` as `int64`.
-- `tensors.stack_channels(geometry, attacks, between, pieces) -> tuple[Tensor, tuple[str, ...]]`, on tensors; the
-  first three may be `None`. `pair_channels` keeps its signature and calls it.
+- `tensors.PairTensors(geometry, attacks, between)`, each a tensor or `None`, and `tensors.pair_tensors(features,
+  device) -> PairTensors`.
+- `tensors.stack_channels(pairs: PairTensors, pieces: Tensor) -> tuple[Tensor, tuple[str, ...]]`. `pair_channels`
+  keeps its signature and calls it.
 - `model.inputs.count_pieces(pieces: NDArray[np.uint8]) -> int`: the most on a board, at least 1.
 - `model.inputs.pack_pieces(pieces: Tensor, piece_index: Tensor) -> tuple[Tensor, Tensor, Tensor]`
-- `model.inputs.assemble(arrays: Mapping[str, Tensor], geometry, attacks, between, piece_index, config) -> ModelInputs`
+- `model.inputs.assemble(arrays: Mapping[str, Tensor], pairs: PairTensors, piece_index: Tensor, config) -> ModelInputs`
   where `arrays` are the ten `MODEL_INPUTS` as the encoder makes them.
 
-- [ ] Write `test_model_packing.py` with the old NumPy function as `reference_pack`. Compare bits, shapes, and types
+- [x] Write `test_model_packing.py` with the old NumPy function as `reference_pack`. Compare bits, shapes, and types
   for boards from random games, all numbers of pieces from 0 to 64, mixed numbers with empty boards, and batches of
   0 boards, on `cpu` and on `mps`/`cuda` if present. Run: fails, because the signature is another one.
-- [ ] Add to `test_learning_targets.py`: `legal_argmax` equals the old formula, written out in the test, on 1,000 rows
+- [x] Add to `test_learning_targets.py`: `legal_argmax` equals the old formula, written out in the test, on 1,000 rows
   with ties, padding, and rows without a legal action.
-- [ ] Implement. `pack_pieces` sorts the distinct keys `square` or `square + 64`. `prepare` moves arrays once, calls
+- [x] Implement. `pack_pieces` sorts the distinct keys `square` or `square + 64`. `prepare` moves arrays once, calls
   `assemble`, and does nothing else with tensors. `len(tensor)` becomes `tensor.shape[0]`, the decoder does not
   split without `action_chunk`, and `legal_argmax` uses `length`.
-- [ ] Compare with `main` in a second working tree: hashes of prepared inputs, values, gradients, and a `smoke` run in
+- [x] Compare with `main` in a second working tree: hashes of prepared inputs, values, gradients, and a `smoke` run in
   the strict profile must be equal.
-- [ ] Run the tests of models, learning, and tensors, then `ruff` and `mypy`. Commit.
+- [x] Run the tests of models, learning, and tensors, then `ruff` and `mypy`. Commit.
 
 ### Task 2: The file of an agent
 

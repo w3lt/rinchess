@@ -13,6 +13,8 @@ successor is the last observation before the reset. Nothing here knows chess.
 import torch
 from torch import Tensor
 
+from rinchess_rl.tensors import length
+
 
 class NonfiniteError(ArithmeticError):
     """A number that decides about learning is infinite or not a number."""
@@ -23,12 +25,13 @@ def legal_argmax(q: Tensor, legal: Tensor) -> Tensor:
 
     Of equal actions, the one with the lowest index is chosen, on every device. For chess
     that is the first in the order of the tensor contract, so moves come before claims.
-    Every row needs a legal action, and legal values must be finite.
+    Every row needs a legal action, and legal values must be finite. Exported agents contain
+    this function.
     """
     masked = q.masked_fill(~legal, -torch.inf)
     is_best = legal & (masked == masked.amax(dim=1, keepdim=True))
     index = torch.arange(q.shape[1], device=q.device)
-    return index.expand_as(q).masked_fill(~is_best, q.shape[1]).amin(dim=1)
+    return torch.where(is_best, index, length(index)).amin(dim=1)
 
 
 def require_finite(q: Tensor, legal: Tensor, source: str) -> None:

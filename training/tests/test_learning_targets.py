@@ -118,6 +118,23 @@ def test_the_first_of_equal_legal_actions_is_chosen(device: str) -> None:
     assert legal_argmax(q.to(device), legal.to(device)).tolist() == [2, 0, 0]
 
 
+def test_the_best_action_is_the_one_of_the_first_definition() -> None:
+    def first_definition(q: Tensor, legal: Tensor) -> Tensor:
+        masked = q.masked_fill(~legal, -torch.inf)
+        is_best = legal & (masked == masked.amax(dim=1, keepdim=True))
+        index = torch.arange(q.shape[1], device=q.device)
+        best: Tensor = index.expand_as(q).masked_fill(~is_best, q.shape[1]).amin(dim=1)
+        return best
+
+    generator = torch.Generator().manual_seed(2)
+    q = torch.randint(-2, 3, (1000, 9), generator=generator).float()
+    legal = torch.rand(1000, 9, generator=generator) < 0.3
+    assert not legal.any(dim=1).all()  # Rows without a legal action count too.
+    found, expected = legal_argmax(q, legal), first_definition(q, legal)
+    assert found.dtype == expected.dtype
+    assert torch.equal(found, expected)
+
+
 def test_greedy_play_chooses_the_same_actions() -> None:
     generator = torch.Generator().manual_seed(1)
     q = torch.randint(-2, 3, (1000, 9), generator=generator).float()
