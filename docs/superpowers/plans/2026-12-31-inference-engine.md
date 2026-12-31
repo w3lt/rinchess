@@ -99,18 +99,18 @@ Rust 2024, `ort` 2.0.0-rc.15.
   `contract`, `inputs`, `history`, `perspective`, `draw_policy`, `agent`, `design`, `run`, `completed`, `updates`,
   `weights`.
 
-- [ ] Tests: for a tiny network of each of the three designs, values and actions of the file against PyTorch for batches
+- [x] Tests: for a tiny network of each of the three designs, values and actions of the file against PyTorch for batches
   of 1, 3, 8, and 32 within the limits; weights in a template against a direct export; a template is made once and used
   for the second agent; changing any field of the configuration, the policy, or the source gives another key; a
   damaged template is made again; a missing, extra, or differently shaped weight, the square backbone, and networks
   without all relations are errors; an interruption leaves no file; no text of the file contains a path or source
   code; `action_chunk` and `checkpoint` do not change the file.
-- [ ] Implement. The graph is always built with `action_chunk=None, checkpoint=False`. The template has the weights of
+- [x] Implement. The graph is always built with `action_chunk=None, checkpoint=False`. The template has the weights of
   another seed, so a weight that was not replaced shows up in the comparison. The exporter runs with
   `Dim.DYNAMIC`, `SDPBackend.MATH`, `opset_version=20`, `optimize=False`. The key is a hash of the configuration, the
   policy, the versions of `torch`, `onnx`, and `onnxscript`, the contract, and all source files of the package.
   `write_agent` compares the file with PyTorch at two sizes before `os.replace`.
-- [ ] Add `onnx`, `onnxscript`, `onnxruntime` as group `onnx`; `uv lock`. Run the tests, `ruff`, and `mypy` with and
+- [x] Add `onnx`, `onnxscript`, `onnxruntime` as group `onnx`; `uv lock`. Run the tests, `ruff`, and `mypy` with and
   without the group. Commit.
 
 ### Task 3: Agents of a run
@@ -121,10 +121,10 @@ Rust 2024, `ort` 2.0.0-rc.15.
 cache: TemplateCache) -> list[Path]`, which writes `<agent>-G<completed>.onnx`.
 **Consumes:** `RunStore.read`, `check_identity`, `load_contestants`, `fingerprint`, and Task 2.
 
-- [ ] Tests with a `smoke8` run that has an evaluation: G0 and a later export; agent, C, run, design, and hash in the file
+- [x] Tests with a `smoke8` run that has an evaluation: G0 and a later export; agent, C, run, design, and hash in the file
   are those of the run; a C without an export names those that exist; an unknown agent names the known ones; claims
   as actions are refused; the file of another run is not overwritten, but the same agent is replaced.
-- [ ] Implement, with the program: `export_agent.py RUN --completed C [--agents A ...] [--output DIR] [--templates DIR]`,
+- [x] Implement, with the program: `export_agent.py RUN --completed C [--agents A ...] [--output DIR] [--templates DIR]`,
   by default into `results/agents/<run>`. Commit.
 
 ### Task 4: `rinchess-uci` as a library
@@ -134,10 +134,10 @@ cache: TemplateCache) -> list[Path]`, which writes `<agent>-G<completed>.onnx`.
 
 **Interfaces, produced:** `rinchess_uci::command::{Command, Go}`,
 `rinchess_uci::io::{Commands, send, complain}` with `Commands::new(impl BufRead)` and
-`next(&mut self) -> Result<Option<Command>, String>`, where `None` is the end of the input and lines that cannot be
+`next_command(&mut self) -> Result<Option<Command>, String>`, where `None` is the end of the input and lines that cannot be
 understood are reported and skipped; `rinchess_uci::position::set_up(Option<&str>, &[String]) -> Result<Game, String>`.
 
-- [ ] Move the code with its tests, and add tests of `Commands` for bad UTF-8, unknown commands, and the end of the input.
+- [x] Move the code with its tests, and add tests of `Commands` for bad UTF-8, unknown commands, and the end of the input.
   All tests of the crate and of the arena pass as before. Commit.
 
 ### Task 5: The library `rinchess-inference`
