@@ -24,10 +24,10 @@ from pathlib import Path
 import numpy as np
 import torch
 from bench import resident, table
-from model_bench import processor
 from replay_bench import Bench, Timing
 from rinchess_rl import Observation
 from rinchess_rl.learning import Learner, take_rows
+from rinchess_rl.machine import is_virtual_mac, processor
 from rinchess_rl.model import ModelInputs
 from rinchess_rl.model.sparse import attend_sparsely
 from rinchess_rl.population import (
@@ -44,7 +44,7 @@ from torch.nn import functional
 
 sys.path.append(str(Path(__file__).parent.parent / "examples"))
 
-from device_check import available_devices, is_virtual_mac
+from device_check import available_devices
 from learner_check import example_learner, example_transitions
 from model_check import ignores_bias
 

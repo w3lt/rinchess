@@ -37,10 +37,10 @@ from typing import Any
 
 import torch
 from bench import resident, table
+from bench_report import describe_host, unsuitable, write
 from generation_bench import TYPICAL_UPDATES
 from model_bench import finish
 from rinchess_rl.population import EIGHT_VARIANTS
-from update_bench import describe_host, unsuitable, write
 from update_fixtures import agent_of, fresh_learner, load, make_batches, save, start_state
 
 # `update_fixtures` has added the examples to the path.

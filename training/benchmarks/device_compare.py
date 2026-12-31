@@ -32,6 +32,7 @@ import generation_bench
 import numpy as np
 import update_bench
 from bench import table
+from bench_report import IncomparableError, value, write
 from update_fixtures import NETWORKS, sketch_difference, start_state, state_digest, state_sketch
 
 FORMAT, VERSION = "rinchess-device-comparison", 1
@@ -50,6 +51,8 @@ UPDATE_CODE = (
 )
 """What computes an isolated update."""
 GENERATION_CODE = (
+    "training/python/rinchess_rl/checkpoint",
+    "training/python/rinchess_rl/evaluation",
     "training/python/rinchess_rl/learning",
     "training/python/rinchess_rl/model",
     "training/python/rinchess_rl/population",
@@ -59,23 +62,11 @@ GENERATION_CODE = (
     "training/benchmarks/generation_bench.py",
     "crates",
 )
-"""What computes a generation."""
+"""What computes a generation, and writes it."""
 NOT_HARDWARE = ("revision", "is_dirty")
 
 type Differ = Callable[[str, str, Sequence[str]], list[str] | None]
 """Returns the files that differ between two revisions, or ``None`` if nobody knows."""
-
-
-class IncomparableError(ValueError):
-    """Reports are not about the same work, or a result is not valid."""
-
-
-def value(report: Mapping[str, Any], path: str) -> Any:
-    """Return what a report has at a path such as ``host.torch``, or ``None``."""
-    found: Any = report
-    for part in path.split("."):
-        found = found.get(part) if isinstance(found, Mapping) else None
-    return found
 
 
 def name_of(report: Mapping[str, Any]) -> str:
@@ -546,7 +537,7 @@ def main() -> None:
         raise SystemExit(str(error)) from None
     text = markdown(found)
     print(text)
-    update_bench.write(found, options.json)
+    write(found, options.json)
     if options.markdown:
         options.markdown.write_text(text)
 

@@ -12,6 +12,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+import bench_report  # noqa: E402
 import costs  # noqa: E402
 import device_compare  # noqa: E402
 import generation_bench  # noqa: E402
@@ -364,7 +365,7 @@ def test_generations_with_other_numbers_of_learners_are_not_compared(
     assert measured["learners"] == 1
     old = generation(measured, learners=None)  # From before there was a choice.
     assert compare(old, generation(measured))["ratios"][1]["all"] == pytest.approx(1)
-    with pytest.raises(device_compare.IncomparableError, match="same time: 1 and 4"):
+    with pytest.raises(bench_report.IncomparableError, match="same time: 1 and 4"):
         compare(old, generation(measured, learners=4))
 
 
@@ -375,7 +376,7 @@ def test_generations_are_compared_apart(measured: dict[str, Any]) -> None:
     text = device_compare.markdown(found)
     assert "# Whole generations with fixed work" in text
     assert "Every report is one generation" in text
-    with pytest.raises(device_compare.IncomparableError, match="different measurements"):
+    with pytest.raises(bench_report.IncomparableError, match="different measurements"):
         compare(generation(measured), updates(100))
 
 
@@ -392,7 +393,7 @@ def test_generations_are_compared_apart(measured: dict[str, Any]) -> None:
     ],
 )
 def test_other_updates_are_refused(path: str, value: Any) -> None:
-    with pytest.raises(device_compare.IncomparableError, match=path.replace("__", ".")):
+    with pytest.raises(bench_report.IncomparableError, match=path.replace("__", ".")):
         compare(updates(240), updates(120, "Tesla T4", **{path: value}))
 
 
@@ -408,7 +409,7 @@ def test_other_updates_are_refused(path: str, value: Any) -> None:
 )
 def test_other_generations_are_refused(measured: dict[str, Any], path: str, value: Any) -> None:
     other = generation(measured, "Tesla T4", **{path: value})
-    with pytest.raises(device_compare.IncomparableError, match=path.replace("__", ".")):
+    with pytest.raises(bench_report.IncomparableError, match=path.replace("__", ".")):
         compare(generation(measured), other)
 
 
@@ -430,7 +431,7 @@ def test_other_generations_are_refused(measured: dict[str, Any], path: str, valu
     ],
 )
 def test_invalid_updates_are_refused(path: str, value: Any, message: str) -> None:
-    with pytest.raises(device_compare.IncomparableError, match=message):
+    with pytest.raises(bench_report.IncomparableError, match=message):
         compare(updates(240), updates(120, "Tesla T4", **{path: value}))
 
 
@@ -445,7 +446,7 @@ def test_invalid_updates_are_refused(path: str, value: Any, message: str) -> Non
 def test_invalid_generations_are_refused(
     measured: dict[str, Any], path: str, value: Any, message: str
 ) -> None:
-    with pytest.raises(device_compare.IncomparableError, match=message):
+    with pytest.raises(bench_report.IncomparableError, match=message):
         compare(generation(measured), generation(measured, "Tesla T4", **{path: value}))
 
 
@@ -455,7 +456,7 @@ def test_the_learners_must_be_equal() -> None:
     found = compare(first, updates(120, "Tesla T4", fixture__state_sketch=rounded))
     assert "within rounding: 8.9e-08" in found["initial_states"]["1"]
     other = {"online": [100.1, -50.0], "exp_avg": [1.0, 2.0]}
-    with pytest.raises(device_compare.IncomparableError, match="more than rounding"):
+    with pytest.raises(bench_report.IncomparableError, match="more than rounding"):
         compare(first, updates(120, "Tesla T4", fixture__state_sketch=other))
     equal = compare(first, updates(230, label="again"))
     assert equal["initial_states"]["1"] == "equal in every bit"
@@ -463,9 +464,9 @@ def test_the_learners_must_be_equal() -> None:
 
 def test_an_older_report_needs_its_states(tmp_path: Path) -> None:
     old = updates(240, fixture__state_sketch=None)
-    with pytest.raises(device_compare.IncomparableError, match="--describe-states"):
+    with pytest.raises(bench_report.IncomparableError, match="--describe-states"):
         compare(old, updates(120, "Tesla T4"))
-    with pytest.raises(device_compare.IncomparableError, match="--describe-states"):
+    with pytest.raises(bench_report.IncomparableError, match="--describe-states"):
         compare(old, updates(120, "Tesla T4"), states={"the state of another machine": SKETCH})
     assert compare(old, updates(120, "Tesla T4"), states={"state-None": SKETCH})
     path = tmp_path / "states.json"
@@ -474,7 +475,7 @@ def test_an_older_report_needs_its_states(tmp_path: Path) -> None:
     own = update_fixtures.start_state("free")
     assert states[update_fixtures.state_digest(own)] == update_fixtures.state_sketch(own)
     path.write_text("{}")
-    with pytest.raises(device_compare.IncomparableError, match="not written by"):
+    with pytest.raises(bench_report.IncomparableError, match="not written by"):
         device_compare.read_states([path])
 
 
@@ -486,13 +487,19 @@ def test_the_code_must_be_the_same() -> None:
         asked.append((one, two, places))
         return ["training/python/rinchess_rl/learning/learner.py"]
 
-    with pytest.raises(device_compare.IncomparableError, match=r"learner\.py"):
+    with pytest.raises(bench_report.IncomparableError, match=r"learner\.py"):
         compare(first, other, differ=differ)
     assert asked == [("aaa", "bbb", device_compare.UPDATE_CODE)]
     assert "not in the measured code" in compare(first, other)["notes"][0]
     assert "nobody knows" in compare(first, other, differ=lambda *_: None)["notes"][0]
     dirty = updates(120, "Tesla T4", host__is_dirty=True)
     assert "uncommitted changes" in compare(first, dirty)["notes"][0]
+
+
+def test_code_that_writes_a_generation_is_measured_too() -> None:
+    """The time of a generation contains its publication and, if asked for, its evaluation."""
+    for package in ("checkpoint", "evaluation"):
+        assert f"training/python/rinchess_rl/{package}" in device_compare.GENERATION_CODE
 
 
 def test_the_measured_code_exists() -> None:

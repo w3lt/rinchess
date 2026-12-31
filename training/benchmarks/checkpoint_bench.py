@@ -25,7 +25,6 @@ from typing import Any
 import numpy as np
 import torch
 from bench import resident, table
-from model_bench import processor
 from replay_bench import PILOT, QUICK, fill
 from rinchess_rl.checkpoint import ManagedRun
 from rinchess_rl.checkpoint.arrays import Arrays, chunks, contents, parse
@@ -36,6 +35,7 @@ from rinchess_rl.checkpoint.retention import HISTORICAL, MILESTONE, RECOVERY
 from rinchess_rl.checkpoint.session import checked_draft
 from rinchess_rl.checkpoint.snapshot import Snapshot, component_bytes, draft_snapshot, read_snapshot
 from rinchess_rl.checkpoint.store import RunStore, new_id
+from rinchess_rl.machine import is_virtual_mac, processor
 from rinchess_rl.population import (
     Population,
     PopulationConfig,
@@ -49,7 +49,7 @@ from rinchess_rl.replay.storage import pack, unpack
 
 sys.path.append(str(Path(__file__).parent.parent / "examples"))
 
-from device_check import available_devices, is_virtual_mac
+from device_check import available_devices
 from model_check import ignores_bias
 
 MIB = 2**20

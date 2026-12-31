@@ -30,9 +30,10 @@ import numpy as np
 import torch
 from bench import resident, table
 from learner_bench import positive
-from model_bench import finish, measure, processor
+from model_bench import finish, measure
 from rinchess_rl import _native, pair_features
 from rinchess_rl.learning import Agent, ChessTransitions, take_rows
+from rinchess_rl.machine import is_virtual_mac, processor
 from rinchess_rl.model import build_model, preset
 from rinchess_rl.replay import (
     PILOT_RULES,
@@ -53,7 +54,6 @@ from rinchess_rl.replay.tiers import Tier
 
 sys.path.append(str(Path(__file__).parent.parent / "examples"))
 
-from device_check import is_virtual_mac
 from replay_games import Driver, reference_rows
 
 AGENTS = ("agent-0", "agent-1", "agent-2", "agent-3")

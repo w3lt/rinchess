@@ -24,13 +24,12 @@ import numpy as np
 import torch
 from bench import resident, table
 from checkpoint_bench import size_of
-from model_bench import processor
 from numpy.typing import NDArray
 from rinchess_rl import Observation
 from rinchess_rl.checkpoint import ManagedRun, RunStore, verify
 from rinchess_rl.checkpoint.bundle import Draft
 from rinchess_rl.checkpoint.control import Control
-from rinchess_rl.checkpoint.evaluations import fixtures_of
+from rinchess_rl.checkpoint.rounds import fixtures_of
 from rinchess_rl.checkpoint.store import new_id
 from rinchess_rl.evaluation import (
     Cadence,
@@ -45,6 +44,7 @@ from rinchess_rl.evaluation import (
 from rinchess_rl.evaluation.play import Games
 from rinchess_rl.evaluation.report import ReportSource, Round, build_report
 from rinchess_rl.evaluation.results import check_games
+from rinchess_rl.machine import is_virtual_mac, processor
 from rinchess_rl.population import EIGHT, manifest, smoke8_config
 from rinchess_rl.population.collect import Clock
 from rinchess_rl.population.telemetry import memory_report
@@ -52,7 +52,7 @@ from rinchess_rl.replay import GameRules
 
 sys.path.append(str(Path(__file__).parent.parent / "examples"))
 
-from device_check import available_devices, is_virtual_mac
+from device_check import available_devices
 from model_check import ignores_bias
 
 MIB = 2**20

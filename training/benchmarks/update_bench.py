@@ -16,7 +16,6 @@ import gc
 import json
 import math
 import os
-import platform
 import statistics
 import subprocess
 import sys
@@ -29,7 +28,7 @@ from functools import partial
 from itertools import chain
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any
 
 # Unsupported operations must fail instead of moving to the CPU silently. PyTorch reads this
 # when it is imported.
@@ -38,17 +37,17 @@ os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "0"
 import numpy as np
 import torch
 from bench import resident, table
-from model_bench import failure_of, finish, is_out_of_memory, measure, processor
-from rinchess_rl import _native
+from bench_report import IncomparableError, describe_host, unsuitable, write
+from model_bench import failure_of, finish, is_out_of_memory, measure
 from rinchess_rl.learning import ChessTransitions, Learner, LearnerState
 from rinchess_rl.learning.learner import _Buffers
 from rinchess_rl.model import ModelInputs
-from rinchess_rl.population.manifest import source_versions
 from rinchess_rl.population.telemetry import memory_report
-from rinchess_rl.precision import describe_gpu, describe_precision, require_full_precision
+from rinchess_rl.precision import require_full_precision
 from torch import Tensor, nn
 from torch.nn import functional
 from update_checks import Check, Error, verify
+from update_compare import Verdict, compare, show_comparison
 from update_fixtures import (
     BATCH,
     NETWORKS,
@@ -173,9 +172,6 @@ def order_of(names: Sequence[str], number: int) -> list[str]:
     count = len(names)
     places = [place // 2 if place % 2 == 0 else count - 1 - place // 2 for place in range(count)]
     return [names[(place + number) % count] for place in places]
-
-
-type Verdict = Literal["faster", "slower", "inconclusive"]
 
 
 def judge(ratios: Sequence[float], noise: float) -> Verdict:
@@ -817,38 +813,6 @@ def check_record(check: Check) -> dict[str, Any]:
     }
 
 
-def describe_host(device: torch.device, has_defect: bool) -> dict[str, Any]:
-    """Return what the numbers depend on, without a name of a person or a computer."""
-    versions = source_versions()
-    return {
-        "processor": processor(),
-        "is_virtual_mac": versions["is_virtual_mac"],
-        "system": platform.platform(),
-        "python": platform.python_version(),
-        "device": device.type,
-        "torch": str(torch.__version__),
-        "threads": torch.get_num_threads(),
-        "has_bias_defect": has_defect,
-        "is_release_build": _native.IS_RELEASE_BUILD,
-        "revision": versions["source"]["tested"],
-        "is_dirty": versions["source"]["is_dirty"],
-        # Only of an NVIDIA GPU, so that reports of other devices stay as they were.
-        **(describe_gpu(device) or {}),
-        **(describe_precision(device) if device.type == "cuda" else {}),
-    }
-
-
-def unsuitable(mode: str, host: Mapping[str, Any]) -> list[str]:
-    """Return why no decision about performance should be based on a report."""
-    found = {
-        "a quick run only shows that everything works": mode == "quick",
-        "a virtual machine says nothing about a physical one": host["is_virtual_mac"],
-        "the device has the known defect of nn.Linear": host["has_bias_defect"],
-        "this is a debug build": not host["is_release_build"],
-    }
-    return [reason for reason, applies in found.items() if applies]
-
-
 def report(options: argparse.Namespace) -> dict[str, Any]:
     """Check and measure everything that was asked for, and write it after each suite."""
     size = QUICK if options.quick else FULL
@@ -944,138 +908,6 @@ def report(options: argparse.Namespace) -> dict[str, Any]:
             found["suites"][name] = {**status, **numbers}
         write(found, options.json)
     return found | {"is_complete": True}
-
-
-def write(found: Mapping[str, Any], path: Path | None) -> None:
-    """Write a report or a comparison, if there is a path."""
-    if path:
-        path.write_text(json.dumps(found, indent=2, allow_nan=False) + "\n")
-
-
-# Comparing reports
-
-
-class IncomparableError(ValueError):
-    """Two reports are not about the same work on the same machine."""
-
-
-CONDITIONS = (
-    "format",
-    "version",
-    "mode",
-    "network",
-    "host.processor",
-    "host.system",
-    "host.python",
-    "host.device",
-    "host.torch",
-    "host.threads",
-    "host.is_release_build",
-    "host.gpu",
-    "host.gpu_driver",
-    "host.cpu",
-)
-"""What must be equal in two reports. The last three only exist with an NVIDIA GPU."""
-SAME_WORK = (
-    "fixture.seed",
-    "fixture.batches",
-    "fixture.rows",
-    "fixture.digest",
-    "fixture.state_digest",
-)
-"""What must be equal too, unless there is a reason that the reader of the result can judge."""
-
-
-def compare(
-    base: Mapping[str, Any], new: Mapping[str, Any], justification: str | None = None
-) -> dict[str, Any]:
-    """Compare the code of the learner in two reports, usually of two revisions.
-
-    Raises ``IncomparableError`` if they differ in anything but the revision and the label.
-    ``device_compare.py`` puts reports of different devices next to each other.
-    """
-
-    def value(report: Mapping[str, Any], path: str) -> Any:
-        found: Any = report
-        for part in path.split("."):
-            found = found.get(part) if isinstance(found, Mapping) else None
-        return found
-
-    def different(paths: Sequence[str]) -> list[str]:
-        return [path for path in paths if value(base, path) != value(new, path)]
-
-    justified = different(SAME_WORK)
-    if wrong := different(CONDITIONS) + ([] if justification else justified):
-        texts = [f"{path}: {value(base, path)!r} and {value(new, path)!r}" for path in wrong]
-        raise IncomparableError(f"these reports cannot be compared: {'; '.join(texts)}")
-    own = []
-    for report in (base, new):
-        suite = report["suites"]["updates"]
-        if suite["status"] != "measured":
-            raise IncomparableError(f"complete updates are {suite['status']} in a report")
-        own.append(suite["variants"]["baseline"])
-
-    together = [[1e3 / one for one in variant["throughput_per_s"]] for variant in own]
-    alone = [[statistics.median(times) for times in variant["latency_ms"]] for variant in own]
-    before, after = (statistics.median(times) for times in together)
-    noise = max(report["suites"]["updates"]["noise"] for report in (base, new))
-    reasons = sorted({one for report in (base, new) for one in report["suitability"]["reasons"]})
-    # These are no pairs of rounds, so the quartiles of both must not overlap either.
-    quartiles = [statistics.quantiles(times, n=4, method="inclusive") for times in together]
-    verdict: Verdict = "inconclusive"
-    if after / before < 1 - noise and quartiles[1][2] < quartiles[0][0]:
-        verdict = "faster"
-    elif after / before > 1 + noise and quartiles[1][0] > quartiles[0][2]:
-        verdict = "slower"
-    return {
-        "revisions": [value(report, "host.revision") for report in (base, new)],
-        "labels": [report["label"] for report in (base, new)],
-        "are_dirty": [value(report, "host.is_dirty") for report in (base, new)],
-        "ms_in_a_row": [before, after],
-        "saved_ms": before - after,
-        "throughput_ratio": after / before,
-        "latency_ratio": statistics.median(alone[1]) / statistics.median(alone[0]),
-        "noise": noise,
-        "justification": justification if justified else None,
-        "justified": justified,
-        "reasons": reasons,
-        "verdict": None if reasons else verdict,
-    }
-
-
-def show_comparison(found: Mapping[str, Any]) -> None:
-    """Print the result of ``compare``."""
-    before, after = found["ms_in_a_row"]
-    names = ("before", "after")
-    about = zip(names, found["labels"], found["revisions"], found["are_dirty"], strict=True)
-    table(
-        "Reports",
-        ["report", "label", "revision", "uncommitted changes"],
-        [
-            [name, label or "-", str(revision), "yes" if dirty else "no"]
-            for name, label, revision, dirty in about
-        ],
-    )
-    cells = [
-        f"{before:,.1f}",
-        f"{after:,.1f}",
-        f"{found['throughput_ratio']:.3f}",
-        f"{found['latency_ratio']:.3f}",
-        f"{found['noise']:.1%}",
-        found["verdict"] or "none",
-    ]
-    header = ["before, ms", "after, ms", "ratio in a row", "ratio alone", "noise", "verdict"]
-    table("Complete updates by the code of the learner", header, [cells])
-    print(
-        "\nThe noise is that within a report. Compare two reports of the same revision as well: "
-        "a change must be larger than that difference too."
-    )
-    if any(found["are_dirty"]):
-        print("\nWith uncommitted changes, a revision does not say which code was measured.")
-    if found["justified"]:
-        print(f"\nOther work ({', '.join(found['justified'])}): {found['justification']}")
-    if found["reasons"]:
-        print(f"\nNot suitable for decisions: {'; '.join(found['reasons'])}.")
 
 
 def main() -> None:
