@@ -23,6 +23,7 @@ from torch import Tensor, nn
 
 from rinchess_rl.learning.agent import Agent
 from rinchess_rl.learning.learner import Learner
+from rinchess_rl.learning.state import state_hash
 from rinchess_rl.model.inputs import ModelInputs
 from rinchess_rl.model.network import build_model
 from rinchess_rl.model.validity import Mark, mark_invalid
@@ -36,6 +37,7 @@ from rinchess_rl.population.collect import (
     require_schedule,
 )
 from rinchess_rl.population.config import PopulationConfig, to_json
+from rinchess_rl.population.parallel import Learned, Rows, Task, Ticket, learn_together
 from rinchess_rl.population.probes import architecture_report, greedy_agreement, state_on_cpu
 from rinchess_rl.population.state import (
     Ancestor,
@@ -88,8 +90,14 @@ class Population:
         *,
         workers: int | None = None,
         probes: bool = True,
+        learners: int = 1,
     ) -> None:
-        """Create new networks. ``workers`` and ``probes`` never influence training."""
+        """Create new networks. ``workers`` and ``probes`` never influence training.
+
+        With several ``learners``, so many agents learn at the same time, each in a process of its
+        own. Where a device repeats every bit, that changes no result either.
+        """
+        self._at_once = require_learners(learners, config)
         self._config = config
         self.device = torch.device(device)
         if self.device.type == "cuda":
@@ -121,6 +129,8 @@ class Population:
         ]
         self._digest = self._current_digest()
         self._ancestry: tuple[Ancestor, ...] = ()
+        self.update_times: dict[str, list[float]] = {}
+        """The milliseconds of each update of the last generation, if other processes made them."""
         self._state = _State(Boundary(), self._memory.state())
         require_separate(self._learners)
 
@@ -132,6 +142,7 @@ class Population:
         *,
         workers: int | None = None,
         probes: bool = True,
+        learners: int = 1,
     ) -> Self:
         """Continue from the result of ``capture``, on any device.
 
@@ -140,7 +151,7 @@ class Population:
         damaged or contradicts another one.
         """
         check_population(state)
-        population = cls(state.config, device, workers=workers, probes=probes)
+        population = cls(state.config, device, workers=workers, probes=probes, learners=learners)
         if population._describe_networks() != state.networks:
             raise StateError("the networks have other classes or configurations")
         population._memory.restore(state.memory)
@@ -336,14 +347,24 @@ class Population:
         steps, carry = 0, before.carry
         if is_eligible:
             steps, carry = self._config.budget.spend(before.carry, insertions)
-        logs, spent = {}, {}
-        for name in order:
-            earlier = dict(clock.seconds)
-            logs[name] = self._learn(name, steps, clock)
-            spent[name] = {
-                phase: clock.seconds.get(phase, 0.0) - earlier.get(phase, 0.0)
-                for phase in ("replay to ready inputs", "learning")
-            }
+        logs: dict[str, dict[str, Any]] = {}
+        spent: dict[str, dict[str, float]] = {}
+        learned: Learned | None = None
+        self.update_times = {}
+        if self._at_once > 1 and steps:
+            logs, learned = self._learn_together(generation, order, steps, clock)
+            phases = "replay to ready inputs", "learning"
+            for name, one in learned.results.items():
+                spent[name] = {phase: one.seconds[phase] for phase in phases}
+                self.update_times[name] = one.update_ms
+        else:
+            for name in order:
+                earlier = dict(clock.seconds)
+                logs[name] = self._learn(name, steps, clock)
+                spent[name] = {
+                    phase: clock.seconds.get(phase, 0.0) - earlier.get(phase, 0.0)
+                    for phase in ("replay to ready inputs", "learning")
+                }
         self._require_equal_updates(before.updates + steps)
 
         with clock.phase("probes"):
@@ -407,6 +428,12 @@ class Population:
             / sum(clock.seconds[name] for name in ("inference", "sampling", "environment")),
             "memory": memory_report(self.device),
         }
+        if learned is not None:  # These times overlap. The real ones are above.
+            document["learners"] = {
+                "count": len(learned.processes),
+                "agents": {name: learned.results[name].seconds for name in self._learners},
+                "processes": learned.processes,
+            }
         layout = self._config.tournament
         if layout is not None:  # Reports of four agents stay as they always were.
             document["tournament"] = describe_tournament(self._config, layout, generation, starts)
@@ -532,6 +559,47 @@ class Population:
             "most_reused": max(rows.values(), default=0),
         }
 
+    def _learn_together(
+        self, generation: int, order: Sequence[str], steps: int, clock: Clock
+    ) -> tuple[dict[str, dict[str, Any]], Learned]:
+        """Do what ``_learn`` does for all learners, several at the same time."""
+        with clock.phase("replay to ready inputs"):
+            drawn = {name: self._draw_all(name, steps) for name in order}
+        with clock.phase("learning"):
+            models, tasks = self._config.models(), []
+            for name in order:
+                state = self._learners[name].capture()
+                start = state_hash(state)
+                ticket = Ticket(self._config.run, generation, name, state.updates, steps, start)
+                batches, _ = drawn[name]
+                tasks.append(Task(ticket, models[name], self._config.learner, batches, state))
+            learned = learn_together(tasks, self._at_once, self.device)
+            # All results are here. Until now, no learner has changed.
+            for name in order:
+                self._learners[name].advance(learned.results[name].state, steps)
+        return {name: learned.results[name].summary | drawn[name][1] for name in order}, learned
+
+    def _draw_all(self, name: str, steps: int) -> tuple[list[Rows], dict[str, Any]]:
+        """Draw the rows of all updates of one learner, and describe them as ``_learn`` does."""
+        batches: list[Rows] = []
+        recent = 0
+        for _ in range(steps):
+            draws = self._memory.draw(name, self._config.batch_size)
+            batches.append(draws.rows)
+            recent += int(draws.is_recent.sum())
+            draws.release()
+        everything = [row for batch in batches for row in batch]
+        rows = Counter((id(episode), ply) for episode, ply in everything)
+        sources = Counter(episode.start.realized.value for episode, _ in everything)
+        return batches, {
+            "samples": len(everything),
+            "samples_recent": recent,
+            "samples_historical": len(everything) - recent,
+            "samples_by_source": dict(sorted(sources.items())),
+            "different_rows": len(rows),
+            "most_reused": max(rows.values(), default=0),
+        }
+
     def _probe(self) -> dict[str, Any]:
         base = self._config.model
         return {
@@ -552,6 +620,14 @@ class Population:
             for replica in sorted({one.replica for one in layout.roster.values()})
         ]
         return {"+".join(pair): greedy_agreement(self._agents, pair) for pair in pairs}
+
+
+def require_learners(learners: int, config: PopulationConfig) -> int:
+    """Return how many agents learn at the same time. Raises ``ValueError`` for impossible ones."""
+    count = len(config.variants)
+    if type(learners) is not int or not 1 <= learners <= count:
+        raise ValueError(f"1 to {count} agents can learn at the same time, not {learners!r}")
+    return learners
 
 
 def _appearances(expected: Mapping[GameId, PlannedGame], name: str) -> dict[str, int]:

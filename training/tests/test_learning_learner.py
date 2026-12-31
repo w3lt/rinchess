@@ -526,6 +526,55 @@ def test_broken_moments_invalidate_the_learner_too() -> None:
     assert_invalid(trained)
 
 
+def parts_of_the_state(trained: Learner[Tensor], network: nn.Module) -> dict[str, Tensor]:
+    """Return all tensors that a step changes, without copying them."""
+    found: dict[str, Tensor] = {}
+    for name, parameter in network.named_parameters():
+        if parameter.requires_grad:
+            found[name] = parameter.data
+            state = trained.optimizer.state[parameter]
+            found |= {f"{kind} of {name}": one for kind, one in state.items()}
+    return found
+
+
+PARTS = [
+    f"{kind}net.{layer}.{name}"
+    for kind in ("", "step of ", "exp_avg of ", "exp_avg_sq of ")
+    for layer in (0, 2)
+    for name in ("weight", "bias")
+]
+
+
+@pytest.mark.parametrize("value", NONFINITE)
+@pytest.mark.parametrize("part", PARTS)
+def test_every_broken_number_after_the_step_is_noticed(part: str, value: float) -> None:
+    trained = make()
+    trained.update(batch())
+    step, network = trained.optimizer.step, trained.online  # Nobody gets it during a step.
+
+    def corrupt(*_: object) -> None:
+        step()
+        parts = parts_of_the_state(trained, network)
+        assert sorted(parts) == sorted(PARTS)
+        parts[part].view(-1)[-1] = value  # Only one number of one tensor.
+
+    trained.optimizer.step = corrupt  # type: ignore[method-assign, assignment]
+    with pytest.raises(NonfiniteError, match="after the step"):
+        trained.update(batch(1))
+    with pytest.raises(LearnerInvalidError, match="not finite"):
+        _ = trained.online
+    assert trained.updates == 1
+
+
+def test_the_largest_numbers_are_finite() -> None:
+    trained = make()
+    trained.update(batch())
+    for tensor in parts_of_the_state(trained, trained.online).values():
+        tensor.fill_(torch.finfo(torch.float32).max)
+    trained._require_finite_state()
+    assert trained.online is not None
+
+
 def test_an_interrupted_step_invalidates_the_learner() -> None:
     trained = make()
     step = trained.optimizer.step

@@ -48,7 +48,7 @@ from rinchess_rl.checkpoint.snapshot import (
 from rinchess_rl.checkpoint.store import Published, RunStore, new_id
 from rinchess_rl.evaluation.definition import RunEvaluation
 from rinchess_rl.population.config import PopulationConfig
-from rinchess_rl.population.runner import Population
+from rinchess_rl.population.runner import Population, require_learners
 from rinchess_rl.population.state import Boundary, GenerationReport, games_per_generation
 from rinchess_rl.population.variants import VARIANTS
 from rinchess_rl.replay.storage import ROW_BYTES, game_bytes_at_most
@@ -201,6 +201,7 @@ class ManagedRun:
         workers: int | None = None,
         probes: bool = True,
         is_strict: bool = False,
+        learners: int = 1,
         schedule: Schedule | None = None,
         evaluation: RunEvaluation | None = None,
         **options: Any,
@@ -208,23 +209,29 @@ class ManagedRun:
         """Begin a new run in an empty place, and publish it before anything is played.
 
         With an ``evaluation``, the initial agents are exported too, and later boundaries get
-        the games that it defines. Only a new run can have one.
+        the games that it defines. Only a new run can have one. ``learners`` is how many agents
+        learn at the same time, which is no property of the run.
         """
         device = torch.device(device)
+        _require_learners(learners, config)
         if evaluation is not None:
             require_possible(evaluation, config, device.type)
         if unknown := [n for n, one in config.variants.items() if one not in VARIANTS.values()]:
             raise StateError(f"{unknown} have variants that no export could name")
 
         def environment() -> dict[str, Any]:
-            return describe_environment(device, workers, has_probes=probes, is_strict=is_strict)
+            return describe_environment(
+                device, workers, has_probes=probes, is_strict=is_strict, learners=learners
+            )
 
         _require_profile(environment(), environment(), is_strict=is_strict)
         store = RunStore.create(
             directory, identity_document(config, "new", evaluation=evaluation), **options
         )
         try:
-            population = Population(config, device, workers=workers, probes=probes)
+            population = Population(
+                config, device, workers=workers, probes=probes, learners=learners
+            )
             run = cls(store, population, device, environment, schedule, workers=workers)
             content = {"reason": "a new run"} | evaluated_content(evaluation)
             run._publish_boundary("new", content, Control())
@@ -241,6 +248,7 @@ class ManagedRun:
         *,
         workers: int | None = None,
         probes: bool | None = None,
+        learners: int = 1,
         schedule: Schedule | None = None,
         **options: Any,
     ) -> Self:
@@ -253,6 +261,7 @@ class ManagedRun:
         try:
             head = store.head
             config = check_identity(store.identity)
+            _require_learners(learners, config)
             snapshot = read_snapshot(store.snapshot(head.snapshot), head.snapshot)
             _require_same_run(head, config, snapshot)
             saved = snapshot.environment
@@ -261,12 +270,12 @@ class ManagedRun:
 
             def environment() -> dict[str, Any]:
                 return describe_environment(
-                    device, workers, has_probes=has_probes, is_strict=is_strict
+                    device, workers, has_probes=has_probes, is_strict=is_strict, learners=learners
                 )
 
             notes = _require_profile(saved, environment(), is_strict=is_strict)
             population = Population.restored(
-                snapshot.state, device, workers=workers, probes=has_probes
+                snapshot.state, device, workers=workers, probes=has_probes, learners=learners
             )
             warnings = store.tidy()
             notes = [*notes, *warnings]
@@ -526,6 +535,13 @@ class ManagedRun:
 def evaluated_content(evaluation: RunEvaluation | None) -> dict[str, Any]:
     """Return a part of the first event, so that a damaged ``run.json`` hides no evaluation."""
     return {} if evaluation is None else {"evaluation": evaluation.to_record()}
+
+
+def _require_learners(learners: int, config: PopulationConfig) -> None:
+    try:
+        require_learners(learners, config)
+    except ValueError as error:
+        raise StateError(str(error)) from None
 
 
 def _require_profile(

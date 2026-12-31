@@ -67,12 +67,18 @@ def _source() -> dict[str, Any]:
 
 
 def describe_environment(
-    device: torch.device, workers: int | None, *, has_probes: bool, is_strict: bool
+    device: torch.device,
+    workers: int | None,
+    *,
+    has_probes: bool,
+    is_strict: bool,
+    learners: int = 1,
 ) -> dict[str, Any]:
     """Return everything about this process that can influence numbers, and its source.
 
     There is no name of a person, a computer, or a directory in it. An NVIDIA GPU adds which one
-    it is, its driver, and the settings of its precision. Another one is only a note later.
+    it is, its driver, and the settings of its precision. Another one is only a note later. Several
+    learners at the same time are named too. Without that, records stay as they always were.
     """
     versions = _source()
     major, minor, *_ = platform.python_version_tuple()
@@ -99,6 +105,7 @@ def describe_environment(
         "package": versions["packages"]["rinchess-rl"],
         "revision": versions["source"]["tested"],
         "is_dirty": versions["source"]["is_dirty"],
+        **({} if learners == 1 else {"learners": learners}),
         **_accelerator(device),
     }
 
@@ -142,7 +149,10 @@ def _missing_for_bits(current: dict[str, Any]) -> list[str]:
         "workers": 1,
         "is_deterministic": True,
     }
-    return [f"{name} = {value!r}" for name, value in wanted.items() if current[name] != value]
+    missing = [f"{name} = {value!r}" for name, value in wanted.items() if current[name] != value]
+    if current.get("learners", 1) != 1:
+        missing.append(f"learners = 1, not {current['learners']}")
+    return missing
 
 
 def use_strict_profile() -> None:

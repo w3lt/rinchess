@@ -371,6 +371,11 @@ def compare(
             counts = [_counts(one) for one in (first, other)]
             if counts[0] != counts[1]:
                 wrong.append(f"numbers of measured updates: {counts[0]} and {counts[1]}")
+        else:
+            # Reports from before there was a choice do not say it.
+            learners = [one.get("learners", 1) for one in (first, other)]
+            if learners[0] != learners[1]:
+                wrong.append(f"agents that learn at the same time: {learners[0]} and {learners[1]}")
         if wrong:
             raise IncomparableError(
                 f"{name_of(first)} and {name_of(other)} did other work: {'; '.join(wrong)}"

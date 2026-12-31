@@ -212,7 +212,8 @@ largest one. Reports therefore contain the entropy as a share of the uniform one
    not only the name, and with the configuration: every pair, start, and leg. A memory accepts parts of a
    generation, so only this step can notice that a pair of games is missing.
 6. **Commit** all games at once. P plies are 2P insertions.
-7. **Learn.** One agent after the other draws batches from its own memory. Their order changes nothing.
+7. **Learn.** One agent after the other draws batches from its own memory. Their order changes nothing,
+   and [several can learn at the same time](#several-learners-at-the-same-time).
 8. **Publish** the number of the generation, the carry, and the report with one assignment.
 
 For four agents:
@@ -249,6 +250,25 @@ Eight instances insert at most 448,000 rows in a generation, 56,000 each, so non
 second one. Agents have different
 numbers of insertions, so their own ratios differ; reports contain them.
 
+### Several learners at the same time
+
+With `Population(..., learners=N)`, or `--learners N` of `examples/checkpoint_run.py`, N agents learn at the
+same time, each in a process of its own. The default is 1, which starts no process. **On an M4 Pro with
+24 GB, 4 takes 39% less time for a whole generation, and 8 takes 2.7 times as long as 1**, see
+[LEARNING.md](LEARNING.md#several-learners-at-once). Measure other machines before using more than 1.
+
+1. The main process draws the rows of all updates, agent by agent, from the same random numbers as
+   always. Nobody else draws, so it does not matter who is done first.
+2. Each process gets one agent: the state of its learner, and its rows with their games. It makes
+   all updates and sends the new state back. Then it gets the next agent that waits.
+3. When all results are there, each is checked to be of the right agent, generation, first state, and
+   number of updates. Only then the learners take them over. Both networks stay the same objects.
+4. All processes end. They exist only while agents learn.
+
+On the CPU with one thread, every N gives the same bits. On `mps` and `cuda` no run repeats every bit, with
+or without this. If a process fails or is killed, the whole generation is lost, as below, and no process
+stays. Ctrl-C is only seen by the main process, and processes end by themselves if that one is killed.
+
 ## Failures
 
 A generation is published completely or not at all. Memories and learners change in place, and
@@ -271,6 +291,7 @@ right after the publication finds a completed generation and breaks nothing.
 | Part | Content |
 |---|---|
 | `starts`, `games` | requested and realized sources, reasons of fallbacks, games of each pair, lengths, endings, cutoffs apart from draws, the shortest mate of the generation, that of the first generation with any, sizes of evaluated batches, padding |
+| `learners` | only if several learned at the same time: how many, the seconds of each agent in its process, and start and memory of each process. These times overlap, while those in `seconds` are real ones |
 | `agents` | epsilon, T, entropy, legal values, mean value by color, insertions, tiers, sources and reuse of samples, loss, targets, clamped targets, gradient norm, clipping, learning rate |
 | `budget` | eligibility, insertions, carry with its unit, updates, samples |
 | `probes` | with the weights of each agent on eight fixed positions: sizes of the influence by number of pieces with and without the divisor, and support and entropy of the inspection; best actions of `alpha` and `delta`, or of `alpha1` and `delta1` and of `alpha2` and `delta2` |
@@ -280,7 +301,7 @@ Reports of eight instances have more. `tournament` says for each pair whether it
 requested, realized, and replaced. Each agent has its `family`, `replica`, and `template`, which is the
 variant at the beginning, next to its present `variant`; its games and plies against each of the seven
 `opponents`; `pairs_by_quotas`; its own `starts`, each counted once for its two games; and the `seconds` of
-its evaluations and updates.
+its evaluations and updates. If several agents learned at the same time, those of updates overlap too.
 
 After three generations without a mate there is a warning. It changes nothing.
 

@@ -18,7 +18,12 @@ import generation_bench  # noqa: E402
 import update_fixtures  # noqa: E402
 from eight_cases import small8  # noqa: E402
 from rinchess_rl.evaluation import pilot_evaluation, plan_round  # noqa: E402
-from rinchess_rl.population import EIGHT_VARIANTS, PopulationConfig, pilot8_config  # noqa: E402
+from rinchess_rl.population import (  # noqa: E402
+    EIGHT_VARIANTS,
+    PopulationConfig,
+    pilot8_config,
+    telemetry,
+)
 
 CPU = torch.device("cpu")
 
@@ -151,6 +156,44 @@ def test_a_quick_measurement_projects_all_updates(
     assert fixed["updates"] < same["updates"]
     learning = fixed["seconds"]["learning"] + fixed["seconds"]["replay"]
     assert same["learning_seconds"] == pytest.approx(learning / fixed["updates"] * same["updates"])
+
+
+def test_agents_that_learn_at_the_same_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    found = run_bench(monkeypatch, tmp_path, "--full", "--learners", "2")
+    fixed = found["fixed_generation"]
+    assert found["learners"] == fixed["processes"]["count"] == 2
+    # Real times, so nothing is counted twice.
+    parts = {name: one for name, one in fixed["seconds"].items() if name != "all"}
+    assert sum(parts.values()) == pytest.approx(fixed["seconds"]["all"])
+    assert all(one >= 0 for one in parts.values())
+    assert fixed["update"]["count"] == fixed["updates"] == 8 * fixed["updates_per_agent"] > 0
+    real = parts["replay"] + parts["learning"]
+    assert fixed["updates_per_second"] == pytest.approx(fixed["updates"] / real)
+    each = [one["memory"]["process_peak_resident"] for one in fixed["processes"]["processes"]]
+    peaks = {"device_peak_allocated", "device_peak_reserved"}
+    assert all(peaks < one["memory"].keys() for one in fixed["processes"]["processes"])
+    assert found["all_processes_peak_resident"] == found["process_peak_resident"] + sum(each)
+    text = capsys.readouterr().out
+    assert "Agents that learned at the same time: 2." in text
+    assert "and of all processes" in text
+    with pytest.raises(SystemExit):
+        run_bench(monkeypatch, tmp_path, "--full", "--learners", "9")
+
+
+def test_the_memory_of_a_gpu_counts_all_processes(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert set(generation_bench.all_device_peaks(CPU, None).values()) == {None}
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda _: 100)
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda _: 200)
+    gpu = torch.device("cuda")
+    alone = {"device_peak_allocated": 100, "device_peak_reserved": 200}
+    assert telemetry.device_peaks(gpu) == generation_bench.all_device_peaks(gpu, None) == alone
+    learners = {"processes": [{"memory": telemetry.device_peaks(gpu)} for _ in range(4)]}
+    assert generation_bench.all_device_peaks(gpu, learners) == {
+        "device_peak_allocated": 500,
+        "device_peak_reserved": 1000,
+    }
 
 
 def test_the_same_work_every_time(tmp_path: Path) -> None:
@@ -313,6 +356,16 @@ def test_devices_are_compared_without_a_verdict() -> None:
 def test_two_gpus_can_be_compared() -> None:
     found = compare(updates(100, "Tesla T4"), updates(50, "NVIDIA A100-SXM4-40GB"))
     assert found["different"].keys() == {"gpu"}
+
+
+def test_generations_with_other_numbers_of_learners_are_not_compared(
+    measured: dict[str, Any],
+) -> None:
+    assert measured["learners"] == 1
+    old = generation(measured, learners=None)  # From before there was a choice.
+    assert compare(old, generation(measured))["ratios"][1]["all"] == pytest.approx(1)
+    with pytest.raises(device_compare.IncomparableError, match="same time: 1 and 4"):
+        compare(old, generation(measured, learners=4))
 
 
 def test_generations_are_compared_apart(measured: dict[str, Any]) -> None:

@@ -325,6 +325,48 @@ random, so there are more endgames than strong players would reach, and less pad
 them. An update begins with transitions that were already drawn and rebuilt. Rotating the order
 reduces the influence of heat but does not remove it.
 
+## Several learners at once
+
+Training updates one agent after the other, unless `--learners` of `examples/checkpoint_run.py` says how
+many should learn at the same time. [POPULATION.md](POPULATION.md#several-learners-at-the-same-time)
+explains how. `benchmarks/parallel_bench.py` measures only the updates, with one process for each learner:
+
+```sh
+uv run --locked python benchmarks/parallel_bench.py --device mps --json results/parallel.json
+```
+
+`2g+4c` means two processes on the GPU and four on the CPU, and `today` is what training does now.
+Layouts that need too much memory or too many cores are skipped. The minutes for all eight agents are a
+projection.
+
+On a physical Mac with an M4 Pro, 12 cores, and 24 GB, PyTorch 2.16.0, one run of 20 s for each number:
+
+| Processes on the GPU | 1 | 2 | 3 | 4 | 5 | 6 | 8 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| updates/s of all | 3.18 | 4.83 | 5.44 | 5.74 | 5.80 | 5.95 | 5.95 |
+| resident memory of all, MiB | 613 | 1,042 | 1,564 | 2,152 | 2,621 | 3,192 | 4,202 |
+
+What training does now was measured before and after them, with 3.06 and 3.26, so a few percent mean nothing.
+Eight agents need two rounds with 4 to 7 processes.
+
+**These short runs mislead about 8.** `benchmarks/generation_bench.py --full --learners` measures whole
+generations with all 5,432 updates. On the same Mac, three runs of each number in changing order:
+
+| Learners | 1 | 4 | 8 |
+|---|---:|---:|---:|
+| whole generation, minutes, mean | 29.5 | **18.0** | 80.3 |
+| each run | 29.5, 29.4, 29.6 | 18.1, 18.1, 17.8 | 85.6, 68.1, 87.2 |
+| updates/s of all, with their batches, mean | 3.38 | 5.89 | 1.17 |
+| one update, median, ms | 278 to 280 | 606 to 613 | 1,520 to 1,773 |
+| 95% of the updates below, ms | 305 to 317 | 661 to 662 | 21,030 to 27,843 |
+| largest resident memory of all, MiB | 4,287 | 6,639 | 7,992 |
+
+**Use `--learners 4` on this Mac.** It takes 39% less time than 1. **Do not use 8**: it takes 2.7 times as
+long as 1, because some updates wait for many seconds. The reason was not measured; memory of the GPU that
+resident memory does not show is a guess. 2, 3, and 5 to 7 were not measured with whole generations, and
+neither were other Macs. These runs still had another check for finite numbers, which made no measurable
+difference and is gone.
+
 ## Limits
 
 - Nothing shows that this learns chess. Results are rare in random games, and one-step targets

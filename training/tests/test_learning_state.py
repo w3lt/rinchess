@@ -12,6 +12,7 @@ from learner_check import example_transitions  # noqa: E402
 from mutants import mutant  # noqa: E402
 from rinchess_rl.learning import (  # noqa: E402
     Agent,
+    InvalidNetworkError,
     Learner,
     LearnerConfig,
     LearnerInvalidError,
@@ -19,7 +20,7 @@ from rinchess_rl.learning import (  # noqa: E402
     StateError,
     learner,
 )
-from rinchess_rl.learning.state import NetworkState, differences  # noqa: E402
+from rinchess_rl.learning.state import NetworkState, differences, state_hash  # noqa: E402
 from rinchess_rl.model import build_model, preset  # noqa: E402
 from test_model_devices import DEVICES  # noqa: E402
 from torch import Tensor, nn  # noqa: E402
@@ -260,3 +261,93 @@ def test_a_device_keeps_every_bit(device: str, trained: LearnerState) -> None:
     states = one.optimizer.state.values()
     assert {state["exp_avg"].device.type for state in states} == {torch.device(device).type}
     assert {state["step"].device.type for state in states} == {"cpu"}
+
+
+# A learner in use
+
+
+def objects(one: Learner[Any]) -> list[int]:
+    """Return which objects others may refer to."""
+    networks = one.online, one.target
+    tensors = [t for n in networks for t in (*n.parameters(), *n.buffers())]
+    return [id(one.optimizer), *map(id, networks), *map(id, tensors)]
+
+
+@pytest.mark.usefixtures("one_thread")
+def test_a_learner_in_use_takes_over_later_updates() -> None:
+    usual, behind = new(), new()
+    for index in range(2):
+        step(usual, index)
+        step(behind, index)
+    before = objects(behind)
+    for index in range(2, 5):
+        step(usual, index)
+    later = usual.capture()
+    behind.advance(later, 3)
+    assert differences(behind.capture(), later) == []
+    assert objects(behind) == before  # Whoever refers to a network sees the new numbers.
+    for index in range(5, 7):
+        assert step(usual, index).loss == step(behind, index).loss
+        assert differences(usual.capture(), behind.capture()) == []
+    first = new()  # Also one that has made no update.
+    first.advance(later, 5)
+    assert differences(first.capture(), later) == []
+
+
+@pytest.mark.parametrize("updates", [0, -1, 2, 4, True])
+def test_only_the_expected_number_of_updates_is_taken_over(
+    trained: LearnerState, updates: int
+) -> None:
+    one = new()
+    before = one.capture()
+    with pytest.raises(StateError, match="updates"):
+        one.advance(trained, updates)
+    assert differences(one.capture(), before) == []
+
+
+def test_a_later_state_that_does_not_fit_changes_nothing(trained: LearnerState) -> None:
+    one = new()
+    step(one)
+    before = one.capture()
+    name = next(iter(trained.online.tensors))
+    tensors = {**trained.online.tensors, name: torch.zeros(1)}
+    with pytest.raises(StateError, match="online network"):
+        one.advance(replace(trained, online=replace(trained.online, tensors=tensors)), 2)
+    assert differences(one.capture(), before) == []
+    one.compute_gradients(example_transitions(8).encode(one.online))
+    with pytest.raises(StateError, match="not applied"):
+        one.advance(trained, 2)
+    one.apply_gradients()  # They are still there.
+
+
+def test_an_interruption_while_advancing_leaves_an_invalid_learner(
+    trained: LearnerState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = new()
+    step(one)
+    online = one.online
+
+    def interrupted(*_: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(learner, "restore_optimizer", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        one.advance(trained, 2)
+    with pytest.raises(LearnerInvalidError, match="not completed"):
+        one.capture()
+    with pytest.raises(InvalidNetworkError):
+        online.state_dict()
+
+
+def test_a_hash_sees_every_part(trained: LearnerState) -> None:
+    usual = state_hash(trained)
+    assert usual == state_hash(replace(trained))
+    assert usual != state_hash(replace(trained, updates=4))
+    first = trained.optimizer.first
+    name = next(iter(first))
+    other = first[name].clone()
+    other.view(-1)[-1] += 1
+    changed = replace(trained.optimizer, first={**first, name: other})
+    assert usual != state_hash(replace(trained, optimizer=changed))
+    swapped = replace(trained, online=trained.target, target=trained.online)
+    assert usual != state_hash(swapped)

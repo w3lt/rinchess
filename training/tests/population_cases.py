@@ -55,6 +55,7 @@ def without_times(report: GenerationReport) -> dict[str, Any]:
         del found[name]
     for agent in found["agents"].values():
         agent.pop("seconds", None)  # Only a tournament has them.
+    found.pop("learners", None)  # The times of processes, if there were any.
     return found
 
 
