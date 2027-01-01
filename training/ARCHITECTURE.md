@@ -45,7 +45,10 @@ pieces, global tokens, and actions, `S` for squares, `E` for pairs of pieces.
 
 ## Inputs
 
-`prepare(observation, config, device, perspective=...)` is the only place that knows NumPy.
+`prepare(observation, config, device, perspective=...)` is the only place that knows NumPy. It moves the
+arrays to the device and calls `assemble`, which only uses tensors. Exported agents contain `assemble` and
+the network, see [the crate that plays them](../crates/rinchess-inference/ARCHITECTURE.md). So in both, no
+size of a batch may become a constant.
 The caller has to state the perspective, because the arrays do not show it, and only
 `"actor"` is accepted. Black's board is already reflected; nothing is reflected again.
 

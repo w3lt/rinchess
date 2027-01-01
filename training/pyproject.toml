@@ -33,6 +33,12 @@ cuda = [
     "pytest>=9.2,<10",
     "torch>=2.16,<3",
 ]
+# What `rinchess_rl.inference` needs to export agents for the engine `rinchess-agent`.
+onnx = [
+    "onnx>=1.22,<2",
+    "onnxruntime>=1.32,<2",
+    "onnxscript>=0.7",
+]
 
 [tool.uv]
 # The extension is built by `maturin develop`, which shares the build directory
@@ -91,3 +97,9 @@ ignore = ["D105", "D107", "D203", "D213"]
 files = ["python", "tests", "examples", "benchmarks"]
 mypy_path = "python:examples:benchmarks"
 strict = true
+
+# The packages of the group `onnx` may be missing, and the findings must not depend on that.
+[[tool.mypy.overrides]]
+module = ["onnx.*", "onnxruntime.*"]
+follow_imports = "skip"
+ignore_missing_imports = true

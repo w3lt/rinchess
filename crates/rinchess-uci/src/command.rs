@@ -7,44 +7,68 @@ use std::time::Duration;
 
 /// A command sent by the GUI.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Command {
+pub enum Command {
+    /// The first command. The engine introduces itself.
     Uci,
+    /// Asks for an answer when everything before is done.
     IsReady,
+    /// The next position belongs to another game.
     UciNewGame,
+    /// Changes an option.
     SetOption {
+        /// Its name, which may contain spaces.
         name: String,
+        /// Its value. Buttons have none.
         value: Option<String>,
     },
+    /// Sets up a game.
     Position {
         /// `None` is the starting position.
         fen: Option<String>,
+        /// The moves after it, in UCI notation.
         moves: Vec<String>,
     },
+    /// Asks for a move.
     Go(Go),
+    /// Ends the search, which then reports its move.
     Stop,
+    /// Ends the program.
     Quit,
 }
 
 /// The parameters of `go`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Go {
-    pub(crate) depth: Option<u32>,
-    pub(crate) nodes: Option<u64>,
-    pub(crate) move_time: Option<Duration>,
-    pub(crate) white_time: Option<Duration>,
-    pub(crate) black_time: Option<Duration>,
-    pub(crate) white_increment: Option<Duration>,
-    pub(crate) black_increment: Option<Duration>,
-    pub(crate) moves_to_go: Option<u32>,
-    pub(crate) infinite: bool,
+pub struct Go {
+    /// Search no deeper than this.
+    pub depth: Option<u32>,
+    /// Search about so many nodes.
+    pub nodes: Option<u64>,
+    /// Use exactly this time.
+    pub move_time: Option<Duration>,
+    /// White's remaining time.
+    pub white_time: Option<Duration>,
+    /// Black's remaining time.
+    pub black_time: Option<Duration>,
+    /// What White gains for each move.
+    pub white_increment: Option<Duration>,
+    /// What Black gains for each move.
+    pub black_increment: Option<Duration>,
+    /// Moves until the next time control.
+    pub moves_to_go: Option<u32>,
+    /// Search until `stop`.
+    pub infinite: bool,
     /// Problems that do not prevent a search, to be reported.
-    pub(crate) warnings: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 /// Parses one line. Returns `Ok(None)` for an empty one.
 ///
 /// Unknown words before a command are skipped, as the protocol demands.
-pub(crate) fn parse(line: &str) -> Result<Option<Command>, String> {
+///
+/// # Errors
+///
+/// Fails if the line contains no command, or an incomplete one.
+pub fn parse(line: &str) -> Result<Option<Command>, String> {
     let mut words = line.split_whitespace();
     let Some(first) = words.clone().next() else {
         return Ok(None);

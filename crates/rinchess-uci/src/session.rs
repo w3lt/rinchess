@@ -3,12 +3,14 @@
 //! The main thread reads commands and never searches, so it can always react.
 //! It owns the game and the options and hands copies to the search thread.
 
-use crate::command::{self, Command, Go};
 use crate::options::{Effect, Options};
-use crate::worker::{self, Job, SearchJob, send};
-use rinchess_core::{Color, Game, PlayError, Position};
+use crate::worker::{self, Job, SearchJob};
+use rinchess_core::{Color, Game};
 use rinchess_search::{Clock, SearchControl, SearchLimits};
-use std::io::{self, BufRead};
+use rinchess_uci::command::{Command, Go};
+use rinchess_uci::io::{Commands, complain, send};
+use rinchess_uci::position::set_up;
+use std::io::BufRead;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -61,12 +63,16 @@ struct Session {
 }
 
 impl Session {
-    fn serve(&mut self, mut input: impl BufRead) -> Result<(), String> {
-        let mut line = Vec::new();
+    fn serve(&mut self, input: impl BufRead) -> Result<(), String> {
+        let mut commands = Commands::new(input);
         loop {
-            line.clear();
-            match input.read_until(b'\n', &mut line) {
-                Ok(0) => {
+            match commands.next_command() {
+                Ok(Some(Command::Quit)) => {
+                    self.stop();
+                    return Ok(());
+                }
+                Ok(Some(command)) => self.execute(command)?,
+                Ok(None) => {
                     // The input ended without `quit`, for example in a shell
                     // pipeline. A search that ends by itself may do so.
                     if self.is_infinite() {
@@ -74,22 +80,10 @@ impl Session {
                     }
                     return Ok(());
                 }
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => {
                     self.stop();
-                    return Err(format!("cannot read commands: {error}"));
+                    return Err(error);
                 }
-            }
-            // Invalid UTF-8 cannot be part of a valid command.
-            match command::parse(&String::from_utf8_lossy(&line)) {
-                Ok(Some(Command::Quit)) => {
-                    self.stop();
-                    return Ok(());
-                }
-                Ok(Some(command)) => self.execute(command)?,
-                Ok(None) => {}
-                Err(message) => complain(&message),
             }
         }
     }
@@ -247,66 +241,5 @@ impl Session {
         }
         self.stop();
         self.running = None;
-    }
-}
-
-/// Reports a problem with a command in a way that GUIs show or ignore.
-fn complain(message: &str) {
-    send(&format!("info string {message}"));
-}
-
-/// Sets up a game. Fails as a whole if any move is illegal.
-fn set_up(fen: Option<&str>, moves: &[String]) -> Result<Game, String> {
-    let mut game = match fen {
-        None => Game::new(),
-        Some(fen) => Game::from_position(Position::from_fen(fen).map_err(|e| e.to_string())?),
-    };
-    for text in moves {
-        match game.play_uci(text) {
-            Ok(_) => {}
-            // GUIs need not know every rule that ends a game. If one continues
-            // after an automatic draw, follow it from the current position.
-            Err(PlayError::GameOver(reason)) => {
-                eprintln!("rinchess: {reason}, but the game continues");
-                let mut position = game.position().clone();
-                let mv = position
-                    .parse_uci(text)
-                    .map_err(|error| format!("{text}: {error}"))?;
-                let _ = position.make_legal_move(mv);
-                game = Game::from_position(position);
-            }
-            Err(error) => return Err(format!("{text}: {error}")),
-        }
-    }
-    Ok(game)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn moves(text: &str) -> Vec<String> {
-        text.split_whitespace().map(str::to_owned).collect()
-    }
-
-    #[test]
-    fn games_keep_their_history() {
-        let game = set_up(None, &moves("g1f3 g8f6 f3g1 f6g8")).unwrap();
-        assert_eq!(game.repetition_count(), 2);
-    }
-
-    #[test]
-    fn bad_positions_are_rejected() {
-        assert!(set_up(None, &moves("e2e5")).is_err());
-        assert!(set_up(Some("nonsense"), &[]).is_err());
-        assert!(set_up(Some("8/8/8/8/8/8/8/8 w - - 0 1"), &[]).is_err());
-    }
-
-    #[test]
-    fn play_can_continue_after_an_automatic_draw() {
-        let dead = "4k3/8/8/8/8/8/8/4K3 w - - 0 1";
-        let game = set_up(Some(dead), &moves("e1e2 e8e7")).unwrap();
-        assert_eq!(game.position().to_fen(), "8/4k3/8/8/8/8/4K3/8 w - - 2 2");
-        assert!(set_up(Some(dead), &moves("e1e3")).is_err());
     }
 }

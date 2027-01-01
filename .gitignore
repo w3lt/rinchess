@@ -11,3 +11,5 @@ __pycache__
 .mypy_cache
 .pytest_cache
 .ruff_cache
+*.onnx
+!/crates/rinchess-inference/tests/data/tiny.onnx

@@ -10,19 +10,10 @@ use rinchess_core::Game;
 use rinchess_search::{
     Decision, SearchControl, SearchEngine, SearchLimits, SearchResult, StandardEvaluator,
 };
-use std::io::{self, Write};
+use rinchess_uci::io::send;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-
-/// Writes one protocol message and flushes it, since GUIs wait for it.
-///
-/// If the GUI is gone there is nobody left to talk to. That is not an error
-/// here: the session ends when it finds its input closed.
-pub(crate) fn send(message: &str) {
-    let mut output = io::stdout().lock();
-    let _ = writeln!(output, "{message}").and_then(|()| output.flush());
-}
 
 /// Work for the search thread.
 pub(crate) enum Job {

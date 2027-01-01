@@ -1,0 +1,52 @@
+# Two trained agents, and random moves as a floor.
+#
+# Export the agents first, in training/. The run and its generation are yours:
+#   uv run --locked --group onnx python examples/export_agent.py results/runs/first \
+#       --completed 50 --agents alpha1 gamma1
+# Then build the engine that plays them:
+#   cargo build --release -p rinchess-inference --features runtime
+#
+# An agent evaluates its network once for each move and never searches, so every
+# budget gives the same games. It has no randomness either: two games from one
+# opening are equal, so there cannot be more pairs than openings.
+
+schema_version = 1
+name = "trained-agents"
+seed = 1
+
+[tournament]
+format = "round-robin"
+pairs = 10
+concurrency = 2
+
+[openings]
+path = "../openings/default.toml"
+selection = "random"
+
+[limits]
+type = "nodes"
+nodes = 1
+
+[[engines]]
+name = "alpha1-G50"
+type = "uci"
+command = "../../target/release/rinchess-agent"
+working_dir = "../../training/results/agents/first"      # change these
+args = ["alpha1-G50.onnx"]
+fingerprint_files = ["../../training/results/agents/first/alpha1-G50.onnx"]
+keep_alive = true
+options = { Threads = 1 }
+
+[[engines]]
+name = "gamma1-G50"
+type = "uci"
+command = "../../target/release/rinchess-agent"
+working_dir = "../../training/results/agents/first"
+args = ["gamma1-G50.onnx"]
+fingerprint_files = ["../../training/results/agents/first/gamma1-G50.onnx"]
+keep_alive = true
+options = { Threads = 1 }
+
+[[engines]]
+name = "random"
+type = "random"

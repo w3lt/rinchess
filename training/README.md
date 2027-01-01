@@ -306,6 +306,32 @@ The two validation and two test families are a small basis for claims about open
 Classical games are played with fixed nodes, so the content should not depend on the
 machine. This was only checked on one.
 
+## Agents as engines
+
+A trained agent becomes a file that the UCI engine `rinchess-agent` plays, so that it can meet other
+engines:
+
+```sh
+uv run --locked --group onnx python examples/export_agent.py results/runs/first \
+    --completed 50 --agents alpha1 beta1
+cargo build --release -p rinchess-inference --features runtime
+../target/release/rinchess-agent results/agents/first/alpha1-G50.onnx
+```
+
+`--completed` is a number of completed generations at which the run exported its agents: a multiple of
+10, and with an evaluation also 0 and multiples of 25. The first agent of a design takes up to half a minute,
+and each other one about a second. Every file is compared with PyTorch before it is written.
+
+The packages of the group `onnx` are needed for this and nothing else. The tests of the whole way need the
+engine too:
+
+```sh
+RINCHESS_AGENT=../target/release/rinchess-agent \
+    uv run --locked --group onnx pytest tests/test_inference_engine.py
+```
+
+[The architecture of the engine](../crates/rinchess-inference/ARCHITECTURE.md) defines the files.
+
 ## Random play
 
 ```sh
@@ -654,6 +680,7 @@ uv run --locked mypy
 | `python/rinchess_rl/replay/` | replay memories and starts, see [REPLAY.md](REPLAY.md) |
 | `python/rinchess_rl/population/` | the agents and their generations, see [POPULATION.md](POPULATION.md) |
 | `python/rinchess_rl/checkpoint/` | runs that survive their process, see [CHECKPOINTS.md](CHECKPOINTS.md) |
+| `python/rinchess_rl/inference/` | trained agents as files for the engine, see [its architecture](../crates/rinchess-inference/ARCHITECTURE.md) |
 | `python/rinchess_rl/evaluation/` | games that compare the agents, see [EVALUATION.md](EVALUATION.md) |
 | `configs/` | datasets and opening families for training |
 | `examples/` | random play, exact small games, and the checks of devices |

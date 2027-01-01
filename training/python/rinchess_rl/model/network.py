@@ -73,7 +73,7 @@ class QNetwork(nn.Module):
     def encode(self, inputs: ModelInputs) -> Streams:
         """Return the state before the first block. Nothing is kept between calls."""
         static = self.squares()
-        board = static.expand(len(inputs.pieces), -1, -1)
+        board = static.expand(inputs.pieces.shape[0], -1, -1)
         if self.history is not None:
             board = board + self.history(inputs.history_pieces, inputs.history_valid)
         if self.occupancy is not None:

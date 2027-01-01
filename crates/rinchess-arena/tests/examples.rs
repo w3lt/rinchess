@@ -16,14 +16,18 @@ fn all_experiments_in_the_repository_are_valid() {
             if path.extension().is_none_or(|extension| extension != "toml") {
                 continue;
             }
-            // The engines are not built or not provided here, so any file has to
-            // stand in for them.
+            // The engines and trained agents are not built or not provided here,
+            // so any file has to stand in for them.
             let text: String = fs::read_to_string(&path)
                 .unwrap()
                 .lines()
-                .map(|line| match line.starts_with("command = ") {
-                    true => "command = \"../README.md\"\n".to_owned(),
-                    false => format!("{line}\n"),
+                .map(|line| match line.split(" = ").next() {
+                    Some("command") => "command = \"../README.md\"\n".to_owned(),
+                    Some("fingerprint_files") => {
+                        "fingerprint_files = [\"../README.md\"]\n".to_owned()
+                    }
+                    Some("working_dir") => "working_dir = \"..\"\n".to_owned(),
+                    _ => format!("{line}\n"),
                 })
                 .collect();
             let experiment = Experiment::parse(&text, &base)
@@ -33,7 +37,7 @@ fn all_experiments_in_the_repository_are_valid() {
             count += 1;
         }
     }
-    assert!(count >= 7, "{count}");
+    assert!(count >= 8, "{count}");
 }
 
 #[test]

@@ -49,12 +49,13 @@ failure, 2 invalid input, 3 finished with failed engines, 4 interrupted.
 | Search with and without quiescence       | [configs/quiescence.toml](configs/quiescence.toml)       |
 | RinChess against RinChess over UCI       | [examples/rinchess-uci.toml](examples/rinchess-uci.toml) |
 | RinChess against your own Stockfish      | [examples/vs-stockfish.toml](examples/vs-stockfish.toml) |
+| Trained agents against each other and random moves | [examples/trained-agents.toml](examples/trained-agents.toml) |
 | Two revisions, with a sequential test    | [examples/two-revisions.toml](examples/two-revisions.toml) |
 | The same games twice                     | [configs/reproducibility.toml](configs/reproducibility.toml) |
 | Native and UCI RinChess are equivalent   | [configs/native-vs-uci.toml](configs/native-vs-uci.toml) |
 
-The Stockfish and revision examples need executables that you provide. Their
-comments explain how. The arena never downloads anything.
+The examples with Stockfish, trained agents, and revisions need files that you
+provide. Their comments explain how. The arena never downloads anything.
 
 **Resuming an interrupted experiment.** Ctrl-C, SIGTERM, a crash, or a power
 failure loses only the games in progress:

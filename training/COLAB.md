@@ -167,6 +167,8 @@ the last one that a runtime was restored from. At G200, expect about 2 to 3 GiB.
 - Wait for the last cell, which waits for Drive. **Then disconnect: Runtime > Disconnect and delete
   runtime.** A runtime without work costs as much as one that trains. `DISCONNECT_AFTER` does this by
   itself, but only if everything before it was successful.
+- To let the agents play as engines, restore the run on your computer with `Backups.restore`, see
+  [Backups](CHECKPOINTS.md#backups), and then [turn them into files](README.md#agents-as-engines).
 
 ## Numbers on CUDA
 
