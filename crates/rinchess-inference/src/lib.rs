@@ -1,7 +1,7 @@
 //! Plays agents that were trained and exported by the Python package.
 //!
 //! A file of an agent contains everything between the numbers of
-//! [`rinchess_rl::encode`] and the chosen action, so this crate knows nothing
+//! `rinchess_rl::encode` and the chosen action, so this crate knows nothing
 //! about networks and runs every design without being built again. It evaluates
 //! any number of boards in one call. `ARCHITECTURE.md` explains the design.
 //!
