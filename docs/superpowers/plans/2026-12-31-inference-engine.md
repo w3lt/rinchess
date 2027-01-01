@@ -177,9 +177,9 @@ understood are reported and skipped; `rinchess_uci::position::set_up(Option<&str
 **Files:** Create `training/tests/test_inference_engine.py`. Modify `README.md`, `training/{README,CHECKPOINTS,COLAB}.md`,
 `experiments/README.md`, `experiments/examples/`.
 
-- [ ] A test in Python that runs the program named by `RINCHESS_AGENT`: for `alpha1`, `beta1`, and `gamma1` of `pilot8`, whole random
+- [x] A test in Python that runs the program named by `RINCHESS_AGENT`: for `alpha1`, `beta1`, and `gamma1` of `pilot8`, whole random
   games, same values and moves as `Agent` in PyTorch. Skipped with a reason without the variable.
-- [ ] Play a tournament of the arena between two exported agents and the random mover, without failures.
-- [ ] Measure `update_bench.py` before and after, and the time of a move and of batches in Rust.
-- [ ] Write the documents, run all tests of Rust and Python, `cargo fmt`, `clippy` with and without `runtime`, `ruff`, `mypy`.
+- [x] Play a tournament of the arena between two exported agents and the random mover, without failures.
+- [x] Measure `update_bench.py` before and after, and the time of a move and of batches in Rust.
+- [x] Write the documents, run all tests of Rust and Python, `cargo fmt`, `clippy` with and without `runtime`, `ruff`, `mypy`.
 - [ ] Open the pull request, audit it, fix what is found, and repeat until nothing is left. Do not merge.
