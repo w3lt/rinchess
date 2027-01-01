@@ -182,4 +182,4 @@ understood are reported and skipped; `rinchess_uci::position::set_up(Option<&str
 - [x] Play a tournament of the arena between two exported agents and the random mover, without failures.
 - [x] Measure `update_bench.py` before and after, and the time of a move and of batches in Rust.
 - [x] Write the documents, run all tests of Rust and Python, `cargo fmt`, `clippy` with and without `runtime`, `ruff`, `mypy`.
-- [ ] Open the pull request, audit it, fix what is found, and repeat until nothing is left. Do not merge.
+- [x] Open the pull request, audit it, fix what is found, and repeat until nothing is left. Do not merge.
